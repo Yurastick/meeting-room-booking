@@ -1,17 +1,18 @@
-
 import asyncio
 import logging
+from contextlib import asynccontextmanager, suppress
 from uuid import uuid4
-from contextlib import asynccontextmanager
 
+import httpx
 from fastapi import FastAPI, Request
 
 from app.api.auth import router as auth_router
-from app.api.resources import router as resources_router
 from app.api.bookings import router as bookings_router
+from app.api.resources import router as resources_router
+from app.core.config import settings
+from app.core.error_handlers import register_exception_handlers
 from app.db.session import engine
 from app.services.booking_cleanup import booking_cleanup_worker
-from app.core.error_handlers import register_exception_handlers
 
 
 logging.basicConfig(level=logging.INFO)
@@ -19,20 +20,27 @@ logging.basicConfig(level=logging.INFO)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    cleanup_task = asyncio.create_task(
-        booking_cleanup_worker()
+    # Один HTTP-клиент на приложение: соединения переиспользуются,
+    # закрываются при остановке.
+    app.state.http_client = httpx.AsyncClient(
+        timeout=httpx.Timeout(
+            settings.calendar_read_timeout,
+            connect=settings.calendar_connect_timeout,
+        ),
+        limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
     )
 
-    yield
-
-    cleanup_task.cancel()
+    cleanup_task = asyncio.create_task(booking_cleanup_worker())
 
     try:
-        await cleanup_task
-    except asyncio.CancelledError:
-        pass
+        yield
+    finally:
+        cleanup_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await cleanup_task
 
-    await engine.dispose()
+        await app.state.http_client.aclose()
+        await engine.dispose()
 
 
 app = FastAPI(
