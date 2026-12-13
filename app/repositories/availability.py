@@ -1,4 +1,3 @@
-
 from datetime import datetime
 
 from sqlalchemy import select
@@ -28,10 +27,12 @@ class AvailabilityRepository:
             select(Booking)
             .where(
                 Booking.resource_id == resource_id,
-                Booking.status.in_([
-                    BookingStatus.PENDING,
-                    BookingStatus.CONFIRMED,
-                ]),
+                Booking.status.in_(
+                    [
+                        BookingStatus.PENDING,
+                        BookingStatus.CONFIRMED,
+                    ]
+                ),
                 Booking.starts_at < day_end,
                 Booking.ends_at > day_start,
             )

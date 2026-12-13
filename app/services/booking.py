@@ -1,6 +1,6 @@
 import hashlib
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -21,7 +21,6 @@ from app.models.booking import Booking, BookingStatus
 from app.repositories.booking import BookingRepository
 from app.repositories.resource import ResourceRepository
 from app.services.calendar import CalendarClient
-
 
 MIN_DURATION = timedelta(minutes=15)
 MAX_DURATION = timedelta(hours=8)
@@ -61,8 +60,8 @@ class BookingService:
                 field="starts_at",
             )
 
-        start_utc = starts_at.astimezone(timezone.utc)
-        end_utc = ends_at.astimezone(timezone.utc)
+        start_utc = starts_at.astimezone(UTC)
+        end_utc = ends_at.astimezone(UTC)
 
         if end_utc <= start_utc:
             raise BookingValidationError(
@@ -70,7 +69,7 @@ class BookingService:
                 field="ends_at",
             )
 
-        if start_utc <= datetime.now(timezone.utc):
+        if start_utc <= datetime.now(UTC):
             raise BookingValidationError(
                 "Бронировать можно только будущее время",
                 field="starts_at",
@@ -144,7 +143,7 @@ class BookingService:
                 field="starts_at",
             )
 
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         active = await self.bookings.count_active(user_id, resource_id, now)
 
         if active >= MAX_ACTIVE_BOOKINGS:
@@ -219,9 +218,7 @@ class BookingService:
             raise BookingNotFoundError("Бронирование не найдено")
 
         if user_id is not None and booking.user_id != user_id:
-            raise BookingForbiddenError(
-                "Бронирование принадлежит другому пользователю"
-            )
+            raise BookingForbiddenError("Бронирование принадлежит другому пользователю")
 
         return booking
 

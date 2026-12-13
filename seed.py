@@ -1,13 +1,11 @@
-
 import asyncio
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
+from app.core.security import hash_password
 from app.db.session import engine
 from app.models import User
-from app.core.security import hash_password
-
 
 users = [
     {
@@ -37,9 +35,7 @@ async def main():
     async with SessionLocal() as session:
         for user_data in users:
             result = await session.execute(
-                select(User).where(
-                    User.username == user_data["username"]
-                )
+                select(User).where(User.username == user_data["username"])
             )
 
             existing_user = result.scalar_one_or_none()

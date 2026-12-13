@@ -1,17 +1,15 @@
-
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import jwt
 from jwt import InvalidTokenError
 
 from app.core.config import settings
 
-
 ALGORITHM = "HS256"
 
 
 def create_access_token(user_id: int, username: str, role: str) -> str:
-    expires_at = datetime.now(timezone.utc) + timedelta(
+    expires_at = datetime.now(UTC) + timedelta(
         minutes=settings.access_token_expire_minutes
     )
 

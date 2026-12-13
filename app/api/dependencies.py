@@ -13,7 +13,6 @@ from app.models import User
 from app.repositories.user import UserRepository
 from app.services.calendar import CalendarClient
 
-
 bearer_scheme = HTTPBearer(auto_error=False)
 
 

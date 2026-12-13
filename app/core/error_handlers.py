@@ -16,7 +16,6 @@ from starlette.responses import JSONResponse
 
 from app.core.errors import DomainError
 
-
 # Машинные коды для «транспортных» ошибок, у которых нет доменного исключения.
 _STATUS_CODES = {
     400: "INVALID_REQUEST",

@@ -8,7 +8,7 @@
 
 import asyncio
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -16,7 +16,6 @@ from app.db.session import AsyncSessionLocal
 from app.models.booking import BookingStatus
 from app.repositories.booking import BookingRepository
 from app.services.booking import PENDING_TTL_MINUTES
-
 
 logger = logging.getLogger(__name__)
 
@@ -30,9 +29,7 @@ class BookingCleanupService:
 
     async def cancel_expired(self) -> int:
         """Отменяет pending-брони старше PENDING_TTL_MINUTES."""
-        deadline = datetime.now(timezone.utc) - timedelta(
-            minutes=PENDING_TTL_MINUTES
-        )
+        deadline = datetime.now(UTC) - timedelta(minutes=PENDING_TTL_MINUTES)
 
         expired = await self.bookings.get_expired_pending(deadline)
 
@@ -51,14 +48,10 @@ async def booking_cleanup_worker(
     while True:
         try:
             async with AsyncSessionLocal() as session:
-                cancelled = await BookingCleanupService(
-                    session
-                ).cancel_expired()
+                cancelled = await BookingCleanupService(session).cancel_expired()
 
                 if cancelled:
-                    logger.info(
-                        "Автоматически отменено бронирований: %s", cancelled
-                    )
+                    logger.info("Автоматически отменено бронирований: %s", cancelled)
         except asyncio.CancelledError:
             raise
         except Exception:

@@ -1,4 +1,3 @@
-
 from datetime import datetime
 from uuid import UUID
 
@@ -6,31 +5,27 @@ from fastapi import (
     APIRouter,
     Depends,
     Header,
-    HTTPException,
     Query,
     Response,
     status,
 )
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.dependencies import get_current_user, get_db
-from app.models.user import User
-from app.models.booking import BookingStatus
-from app.schemas.booking import BookingCreate, BookingResponse, BookingList
-from app.services.booking import (
-    BookingService,
-    BookingNotFoundError,
-    BookingForbiddenError,
-    InvalidBookingStateError,
-    ResourceNotFoundError,
-    ResourceInactiveError,
-    BookingValidationError,
-    BookingLimitError,
-    IdempotencyMismatchError,
-    SlotTakenError,
+from app.api.dependencies import (
+    get_calendar_client,
+    get_current_user,
+    get_db,
 )
+from app.core.errors import BadRequestError
+from app.models.booking import BookingStatus
+from app.models.user import User
+from app.schemas.booking import BookingCreate, BookingList, BookingResponse
+from app.services.booking import BookingService
+from app.services.calendar import CalendarClient
 
 router = APIRouter(prefix="/bookings", tags=["bookings"])
+
+ALLOWED_SORT_FIELDS = {"starts_at", "created_at"}
 
 
 @router.post(
@@ -44,33 +39,19 @@ async def create_booking(
     idempotency_key: UUID = Header(..., alias="Idempotency-Key"),
     current_user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_db),
+    calendar: CalendarClient = Depends(get_calendar_client),
 ):
-    service = BookingService(session)
+    booking = await BookingService(session, calendar).create_booking(
+        user_id=current_user.id,
+        resource_id=data.resource_id,
+        starts_at=data.starts_at,
+        ends_at=data.ends_at,
+        idempotency_key=str(idempotency_key),
+        comment=data.comment,
+    )
 
-    try:
-        booking = await service.create_booking(
-            user_id=current_user.id,
-            resource_id=data.resource_id,
-            starts_at=data.starts_at,
-            ends_at=data.ends_at,
-            idempotency_key=str(idempotency_key),
-            comment=data.comment,
-        )
-        response.headers["Location"] = f"/api/v1/bookings/{booking.id}"
-        return booking
-
-    except ResourceNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc))
-    except ResourceInactiveError as exc:
-        raise HTTPException(status_code=409, detail=str(exc))
-    except BookingValidationError as exc:
-        raise HTTPException(status_code=422, detail=str(exc))
-    except BookingLimitError as exc:
-        raise HTTPException(status_code=409, detail=str(exc))
-    except IdempotencyMismatchError as exc:
-        raise HTTPException(status_code=409, detail=str(exc))
-    except SlotTakenError as exc:
-        raise HTTPException(status_code=409, detail=str(exc))
+    response.headers["Location"] = f"/api/v1/bookings/{booking.id}"
+    return booking
 
 
 @router.get("", response_model=BookingList)
@@ -88,23 +69,22 @@ async def list_bookings(
     current_user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_db),
 ):
+    if sort.lstrip("-") not in ALLOWED_SORT_FIELDS:
+        raise BadRequestError(
+            "Недопустимое значение параметра sort",
+            field="sort",
+            issue="enum",
+        )
+
+    if date_from is not None and date_to is not None and date_from >= date_to:
+        raise BadRequestError(
+            "Параметр from должен быть раньше to",
+            field="from",
+        )
+
     limit = min(limit, 100)
 
-    if sort.lstrip("-") not in {"starts_at", "created_at"}:
-        raise HTTPException(
-            status_code=400,
-            detail="Недопустимое значение sort",
-        )
-
-    if date_from and date_to and date_from >= date_to:
-        raise HTTPException(
-            status_code=400,
-            detail="from должен быть раньше to",
-        )
-
-    service = BookingService(session)
-
-    items, total = await service.bookings.list_bookings(
+    items, total = await BookingService(session).list_bookings(
         limit=limit,
         offset=offset,
         resource_id=resource_id,
@@ -131,53 +111,22 @@ async def get_booking(
     current_user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_db),
 ):
-    service = BookingService(session)
-
-    try:
-        return await service.get_by_id(booking_id, current_user.id)
-    except BookingNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc))
-    except BookingForbiddenError as exc:
-        raise HTTPException(status_code=403, detail=str(exc))
+    return await BookingService(session).get_by_id(booking_id, current_user.id)
 
 
-@router.post(
-    "/{booking_id}/confirm",
-    response_model=BookingResponse,
-)
+@router.post("/{booking_id}/confirm", response_model=BookingResponse)
 async def confirm_booking(
     booking_id: int,
     current_user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_db),
 ):
-    service = BookingService(session)
-
-    try:
-        return await service.confirm_booking(booking_id, current_user.id)
-    except BookingNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc))
-    except BookingForbiddenError as exc:
-        raise HTTPException(status_code=403, detail=str(exc))
-    except InvalidBookingStateError as exc:
-        raise HTTPException(status_code=409, detail=str(exc))
+    return await BookingService(session).confirm_booking(booking_id, current_user.id)
 
 
-@router.post(
-    "/{booking_id}/cancel",
-    response_model=BookingResponse,
-)
+@router.post("/{booking_id}/cancel", response_model=BookingResponse)
 async def cancel_booking(
     booking_id: int,
     current_user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_db),
 ):
-    service = BookingService(session)
-
-    try:
-        return await service.cancel_booking(booking_id, current_user.id)
-    except BookingNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc))
-    except BookingForbiddenError as exc:
-        raise HTTPException(status_code=403, detail=str(exc))
-    except InvalidBookingStateError as exc:
-        raise HTTPException(status_code=409, detail=str(exc))
+    return await BookingService(session).cancel_booking(booking_id, current_user.id)

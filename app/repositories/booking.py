@@ -5,7 +5,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.booking import Booking, BookingStatus
 
-
 ACTIVE_STATUSES = (BookingStatus.PENDING, BookingStatus.CONFIRMED)
 
 
@@ -75,27 +74,19 @@ class BookingRepository:
 
         if resource_id is not None:
             query = query.where(Booking.resource_id == resource_id)
-            count_query = count_query.where(
-                Booking.resource_id == resource_id
-            )
+            count_query = count_query.where(Booking.resource_id == resource_id)
 
         if booking_status is not None:
             query = query.where(Booking.status == booking_status)
-            count_query = count_query.where(
-                Booking.status == booking_status
-            )
+            count_query = count_query.where(Booking.status == booking_status)
 
         if date_from is not None:
             query = query.where(Booking.starts_at >= date_from)
-            count_query = count_query.where(
-                Booking.starts_at >= date_from
-            )
+            count_query = count_query.where(Booking.starts_at >= date_from)
 
         if date_to is not None:
             query = query.where(Booking.starts_at < date_to)
-            count_query = count_query.where(
-                Booking.starts_at < date_to
-            )
+            count_query = count_query.where(Booking.starts_at < date_to)
 
         order_column = (
             Booking.created_at
@@ -108,9 +99,7 @@ class BookingRepository:
         else:
             query = query.order_by(order_column.asc(), Booking.id.asc())
 
-        result = await self.session.execute(
-            query.offset(offset).limit(limit)
-        )
+        result = await self.session.execute(query.offset(offset).limit(limit))
         count_result = await self.session.execute(count_query)
 
         return list(result.scalars().all()), count_result.scalar_one()

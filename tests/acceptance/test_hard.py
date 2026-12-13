@@ -116,10 +116,14 @@ async def test_same_key_different_body_is_conflict(alice, resource):
     """
     key = {"Idempotency-Key": str(uuid4())}
 
-    first = await alice.post("/bookings", json=slot(resource["id"], hour=10), headers=key)
+    first = await alice.post(
+        "/bookings", json=slot(resource["id"], hour=10), headers=key
+    )
     assert first.status_code == 201
 
-    second = await alice.post("/bookings", json=slot(resource["id"], hour=15), headers=key)
+    second = await alice.post(
+        "/bookings", json=slot(resource["id"], hour=15), headers=key
+    )
 
     assert second.status_code == 409, (
         f"Ожидался 409, получен {second.status_code}. Хранить один только ключ "
@@ -154,7 +158,9 @@ async def test_service_survives_calendar_outage(alice, booking_payload, calendar
     )
 
 
-async def test_slow_calendar_does_not_hang_the_request(alice, booking_payload, calendar):
+async def test_slow_calendar_does_not_hang_the_request(
+    alice, booking_payload, calendar
+):
     """
     Календарь отвечает через 30 секунд.
 

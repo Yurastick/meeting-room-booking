@@ -1,15 +1,14 @@
-
 import enum
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from sqlalchemy import (
+    Boolean,
     DateTime,
     Enum,
     ForeignKey,
+    Index,
     Integer,
     String,
-    Boolean,
-    Index,
     UniqueConstraint,
     text,
 )
@@ -39,29 +38,21 @@ class Booking(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
 
-    resource_id: Mapped[int] = mapped_column(
-        ForeignKey("resources.id"), nullable=False
-    )
-    user_id: Mapped[int] = mapped_column(
-        ForeignKey("users.id"), nullable=False
-    )
+    resource_id: Mapped[int] = mapped_column(ForeignKey("resources.id"), nullable=False)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False)
 
-    starts_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False
-    )
-    ends_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False
-    )
+    starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    ends_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
     status: Mapped[BookingStatus] = mapped_column(
-    Enum(
-        BookingStatus,
-        name="booking_status",
-        values_callable=lambda cls: [item.value for item in cls],
-    ),
-    nullable=False,
-    default=BookingStatus.PENDING,
-)
+        Enum(
+            BookingStatus,
+            name="booking_status",
+            values_callable=lambda cls: [item.value for item in cls],
+        ),
+        nullable=False,
+        default=BookingStatus.PENDING,
+    )
 
     comment: Mapped[str | None] = mapped_column(String(500), nullable=True)
 
@@ -69,17 +60,13 @@ class Booking(Base):
         Boolean, nullable=False, default=False, server_default=text("false")
     )
 
-    idempotency_key: Mapped[str | None] = mapped_column(
-        String(36), nullable=True
-    )
-    idempotency_hash: Mapped[str | None] = mapped_column(
-        String(64), nullable=True
-    )
+    idempotency_key: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    idempotency_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
-        default=lambda: datetime.now(timezone.utc),
+        default=lambda: datetime.now(UTC),
     )
 
     owner = relationship("User", back_populates="bookings")
