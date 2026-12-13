@@ -1,0 +1,34 @@
+[tool.ruff]
+line-length = 88
+target-version = "py312"
+# alembic/versions генерируется Alembic, tests/acceptance и tests/conftest.py —
+# файлы из комплекта задания: их не линтуем и не форматируем.
+extend-exclude = [
+    "alembic/versions",
+    ".venv",
+    "tests/acceptance",
+    "tests/conftest.py",
+]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+ignore = ["E501"]
+
+# FastAPI объявляет зависимости и параметры именно так: Depends(...)/Query(...)
+# в значениях по умолчанию — его штатный синтаксис, а не ошибка B008.
+[tool.ruff.lint.flake8-bugbear]
+extend-immutable-calls = [
+    "fastapi.Depends",
+    "fastapi.Query",
+    "fastapi.Path",
+    "fastapi.Header",
+    "fastapi.Body",
+    "fastapi.Form",
+    "fastapi.File",
+    "fastapi.Security",
+]
+
+[tool.pytest.ini_options]
+asyncio_mode = "strict"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
