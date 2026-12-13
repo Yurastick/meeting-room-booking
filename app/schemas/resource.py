@@ -1,7 +1,8 @@
-
 from datetime import date, datetime
 
 from pydantic import BaseModel, ConfigDict, Field
+
+from app.schemas.common import Pagination
 
 
 class ResourceCreate(BaseModel):
@@ -20,13 +21,6 @@ class ResourceResponse(BaseModel):
     capacity: int
     is_active: bool
     created_at: datetime
-
-
-class Pagination(BaseModel):
-    total: int
-    limit: int
-    offset: int
-    has_more: bool
 
 
 class ResourceList(BaseModel):

@@ -1,7 +1,6 @@
-
 from datetime import datetime
 
-from sqlalchemy import String, Integer, Boolean, DateTime, func
+from sqlalchemy import Boolean, DateTime, Integer, String, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base
@@ -37,4 +36,12 @@ class Resource(Base):
     bookings = relationship(
         "Booking",
         back_populates="resource",
+    )
+
+    equipment = relationship(
+        "Equipment",
+        secondary="resource_equipment",
+        back_populates="resources",
+        lazy="selectin",
+        passive_deletes=True,
     )
