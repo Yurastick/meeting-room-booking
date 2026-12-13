@@ -27,6 +27,12 @@ tags:
     description: Брони
   - name: system
     description: Служебные операции
+  - name: equipment
+    description: |
+      Оборудование переговорок — расширение контракта.
+
+      Справочник оборудования и связь «переговорка — оборудование». Ядро
+      не меняется: без новых параметров и операций поведение прежнее.
 
 paths:
 
@@ -69,6 +75,18 @@ paths:
             type: [boolean, "null"]
             default: null
           description: Фильтр по признаку активности. Без параметра возвращаются все.
+        - name: equipment_id
+          in: query
+          required: false
+          description: |
+            Фильтр по оборудованию: остаются только переговорки, за которыми
+            закреплено указанное оборудование. Параметр добавлен расширением,
+            без него выборка не меняется.
+          schema:
+            type: [integer, "null"]
+            format: int64
+            minimum: 1
+            default: null
       responses:
         "200":
           description: Страница списка переговорок
@@ -348,6 +366,206 @@ paths:
               schema:
                 $ref: "#/components/schemas/HealthResponse"
 
+  /equipment:
+    get:
+      tags: [equipment]
+      operationId: listEquipment
+      summary: Список оборудования
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Offset"
+      responses:
+        "200":
+          description: Страница справочника оборудования
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EquipmentList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "422":
+          $ref: "#/components/responses/ValidationFailed"
+
+    post:
+      tags: [equipment]
+      operationId: createEquipment
+      summary: Добавить оборудование в справочник
+      description: Доступно только пользователю с ролью admin.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateEquipmentRequest"
+      responses:
+        "201":
+          description: Оборудование добавлено
+          headers:
+            Location:
+              description: URL записи справочника
+              schema:
+                type: string
+                format: uri-reference
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Equipment"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          description: |
+            Оборудование с таким названием уже есть в справочнике.
+            Код ошибки — EQUIPMENT_ALREADY_EXISTS.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                error:
+                  code: EQUIPMENT_ALREADY_EXISTS
+                  message: "Оборудование «Проектор Epson» уже есть в справочнике"
+                  details:
+                    - field: name
+                      issue: business_rule
+                      message: "Оборудование «Проектор Epson» уже есть в справочнике"
+                  request_id: "req_5a1c9d02"
+        "422":
+          $ref: "#/components/responses/ValidationFailed"
+
+  /equipment/{equipment_id}:
+    parameters:
+      - $ref: "#/components/parameters/EquipmentId"
+    delete:
+      tags: [equipment]
+      operationId: deleteEquipment
+      summary: Удалить оборудование из справочника
+      description: |
+        Доступно только пользователю с ролью admin.
+
+        Оборудование, закреплённое за переговоркой, у которой есть активная
+        бронь (pending или confirmed и ещё не закончилась), удалить нельзя:
+        409 EQUIPMENT_IN_USE. Это правило расширения конфликтует с ядром —
+        сам слот при этом может быть свободен.
+      responses:
+        "204":
+          description: Оборудование удалено
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: |
+            Оборудование занято активными бронями — EQUIPMENT_IN_USE.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                error:
+                  code: EQUIPMENT_IN_USE
+                  message: "Оборудование закреплено за переговоркой с активными бронями"
+                  details:
+                    - field: equipment_id
+                      issue: business_rule
+                      message: "Оборудование закреплено за переговоркой с активными бронями"
+                  request_id: "req_1f77b3ce"
+
+  /resources/{resource_id}/equipment:
+    parameters:
+      - $ref: "#/components/parameters/ResourceId"
+    get:
+      tags: [equipment]
+      operationId: listResourceEquipment
+      summary: Оборудование переговорки
+      responses:
+        "200":
+          description: Оборудование, закреплённое за переговоркой
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EquipmentList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+    post:
+      tags: [equipment]
+      operationId: attachEquipment
+      summary: Закрепить оборудование за переговоркой
+      description: |
+        Доступно только пользователю с ролью admin.
+
+        Повторное закрепление того же оборудования за той же переговоркой —
+        409 EQUIPMENT_ALREADY_ATTACHED.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AttachEquipmentRequest"
+      responses:
+        "201":
+          description: Оборудование закреплено
+          headers:
+            Location:
+              description: URL связи «переговорка — оборудование»
+              schema:
+                type: string
+                format: uri-reference
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Equipment"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: |
+            Оборудование уже закреплено за переговоркой —
+            EQUIPMENT_ALREADY_ATTACHED.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                error:
+                  code: EQUIPMENT_ALREADY_ATTACHED
+                  message: "Оборудование уже закреплено за этой переговоркой"
+                  details:
+                    - field: equipment_id
+                      issue: business_rule
+                      message: "Оборудование уже закреплено за этой переговоркой"
+                  request_id: "req_2b90ce17"
+        "422":
+          $ref: "#/components/responses/ValidationFailed"
+
+  /resources/{resource_id}/equipment/{equipment_id}:
+    parameters:
+      - $ref: "#/components/parameters/ResourceId"
+      - $ref: "#/components/parameters/EquipmentId"
+    delete:
+      tags: [equipment]
+      operationId: detachEquipment
+      summary: Открепить оборудование от переговорки
+      description: Доступно только пользователю с ролью admin.
+      responses:
+        "204":
+          description: Оборудование откреплено
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
 components:
 
   securitySchemes:
@@ -408,6 +626,16 @@ components:
         type: string
         format: uuid
       example: "7c9e6679-7425-40de-944b-e07fc1f90ae7"
+
+    EquipmentId:
+      name: equipment_id
+      in: path
+      required: true
+      description: Идентификатор записи справочника оборудования.
+      schema:
+        type: integer
+        format: int64
+        minimum: 1
 
   schemas:
 
@@ -589,6 +817,52 @@ components:
         has_more:
           type: boolean
 
+    CreateEquipmentRequest:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+      examples:
+        - name: "Проектор Epson EB-2247U"
+
+    Equipment:
+      type: object
+      required: [id, name, created_at]
+      properties:
+        id:
+          type: integer
+          format: int64
+        name:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+
+    EquipmentList:
+      type: object
+      required: [data, pagination]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/Equipment"
+        pagination:
+          $ref: "#/components/schemas/Pagination"
+
+    AttachEquipmentRequest:
+      type: object
+      required: [equipment_id]
+      properties:
+        equipment_id:
+          type: integer
+          format: int64
+          minimum: 1
+      examples:
+        - equipment_id: 1
+
     HealthResponse:
       type: object
       required: [status]
@@ -639,6 +913,10 @@ components:
                 - INVALID_STATE
                 - INVALID_REQUEST
                 - INTERNAL_ERROR
+                - EQUIPMENT_ALREADY_EXISTS
+                - EQUIPMENT_IN_USE
+                - EQUIPMENT_ALREADY_ATTACHED
+                - EQUIPMENT_NOT_ATTACHED
             message:
               type: string
             details:
