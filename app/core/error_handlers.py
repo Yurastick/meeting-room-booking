@@ -1,3 +1,11 @@
+"""
+Единая точка перевода исключений в HTTP-ответы.
+
+Ни один роутер не ловит доменные исключения сам: всё, что бросил слой
+``services``, попадает сюда и превращается в ``ErrorResponse`` из контракта.
+"""
+
+from __future__ import annotations
 
 from uuid import uuid4
 
@@ -6,9 +14,47 @@ from fastapi.exceptions import RequestValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.responses import JSONResponse
 
+from app.core.errors import DomainError
+
+
+# Машинные коды для «транспортных» ошибок, у которых нет доменного исключения.
+_STATUS_CODES = {
+    400: "INVALID_REQUEST",
+    401: "UNAUTHORIZED",
+    403: "FORBIDDEN",
+    404: "NOT_FOUND",
+    405: "INVALID_REQUEST",
+    409: "INVALID_STATE",
+    415: "INVALID_REQUEST",
+    422: "VALIDATION_ERROR",
+    500: "INTERNAL_ERROR",
+}
+
+# Pydantic называет правила по-своему, контракт — по-своему.
+_ISSUE_MAP = {
+    "missing": "required",
+    "greater_than": "minimum",
+    "greater_than_equal": "minimum",
+    "less_than": "maximum",
+    "less_than_equal": "maximum",
+    "string_too_short": "minLength",
+    "string_too_long": "maxLength",
+    "datetime_parsing": "format",
+    "datetime_from_date_parsing": "format",
+    "date_parsing": "format",
+    "date_from_datetime_parsing": "format",
+    "uuid_parsing": "format",
+    "int_parsing": "format",
+    "float_parsing": "format",
+    "bool_parsing": "format",
+}
+
+# Служебные префиксы loc, которых нет в путях контракта ("body.ends_at" -> "ends_at").
+_LOCATION_PREFIXES = {"body", "query", "path", "header", "cookie"}
+
 
 def get_request_id(request: Request) -> str:
-    return getattr(request.state, "request_id", str(uuid4()))
+    return getattr(request.state, "request_id", None) or str(uuid4())
 
 
 def error_response(
@@ -18,7 +64,7 @@ def error_response(
     status_code: int,
     details: list | None = None,
     headers: dict | None = None,
-):
+) -> JSONResponse:
     return JSONResponse(
         status_code=status_code,
         content={
@@ -33,31 +79,16 @@ def error_response(
     )
 
 
-def get_http_error_code(status_code: int, detail: str) -> str:
-    message = detail.lower()
-
-    if "уже занято" in message or "slot" in message:
-        return "SLOT_TAKEN"
-    if "idempotency" in message or "ключ" in message:
-        return "IDEMPOTENCY_MISMATCH"
-    if "лимит" in message:
-        return "BOOKING_LIMIT_REACHED"
-    if "неактив" in message:
-        return "RESOURCE_INACTIVE"
-
-    codes = {
-        400: "INVALID_REQUEST",
-        401: "INVALID_REQUEST",
-        403: "FORBIDDEN",
-        404: "NOT_FOUND",
-        409: "INVALID_STATE",
-        422: "VALIDATION_ERROR",
-        500: "INTERNAL_ERROR",
-    }
-    return codes.get(status_code, "INTERNAL_ERROR")
-
-
-def register_exception_handlers(app: FastAPI):
+def register_exception_handlers(app: FastAPI) -> None:
+    @app.exception_handler(DomainError)
+    async def domain_exception_handler(request: Request, exc: DomainError):
+        return error_response(
+            request=request,
+            code=exc.code,
+            message=exc.message,
+            status_code=exc.status_code,
+            details=exc.as_details(),
+        )
 
     @app.exception_handler(RequestValidationError)
     async def validation_exception_handler(
@@ -67,12 +98,20 @@ def register_exception_handlers(app: FastAPI):
         details = []
 
         for error in exc.errors():
-            location = error.get("loc", ())
-            details.append({
-                "field": ".".join(str(item) for item in location),
-                "issue": error.get("type", "validation_error"),
-                "message": error.get("msg", "Некорректное значение"),
-            })
+            location = [
+                str(item)
+                for item in error.get("loc", ())
+                if str(item) not in _LOCATION_PREFIXES
+            ]
+            issue = error.get("type", "validation_error")
+
+            details.append(
+                {
+                    "field": ".".join(location),
+                    "issue": _ISSUE_MAP.get(issue, issue),
+                    "message": error.get("msg", "Некорректное значение"),
+                }
+            )
 
         return error_response(
             request=request,
@@ -87,12 +126,10 @@ def register_exception_handlers(app: FastAPI):
         request: Request,
         exc: StarletteHTTPException,
     ):
-        detail = str(exc.detail)
-
         return error_response(
             request=request,
-            code=get_http_error_code(exc.status_code, detail),
-            message=detail,
+            code=_STATUS_CODES.get(exc.status_code, "INTERNAL_ERROR"),
+            message=str(exc.detail),
             status_code=exc.status_code,
             headers=exc.headers,
         )

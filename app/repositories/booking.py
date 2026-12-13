@@ -1,4 +1,3 @@
-
 from datetime import datetime
 
 from sqlalchemy import func, select
@@ -7,8 +6,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.booking import Booking, BookingStatus
 
 
+ACTIVE_STATUSES = (BookingStatus.PENDING, BookingStatus.CONFIRMED)
+
+
 class BookingRepository:
-    def __init__(self, session: AsyncSession):
+    def __init__(self, session: AsyncSession) -> None:
         self.session = session
 
     async def get_by_id(self, booking_id: int) -> Booking | None:
@@ -30,14 +32,25 @@ class BookingRepository:
         )
         return result.scalar_one_or_none()
 
-    async def count_active_by_user(self, user_id: int) -> int:
+    async def count_active(
+        self,
+        user_id: int,
+        resource_id: int,
+        now: datetime,
+    ) -> int:
+        """
+        Активные брони сотрудника по конкретной переговорке.
+
+        Активная — значит pending или confirmed и ещё не закончилась.
+        Просроченные брони лимит не занимают, даже если фоновая задача
+        до них пока не дошла.
+        """
         result = await self.session.execute(
             select(func.count(Booking.id)).where(
                 Booking.user_id == user_id,
-                Booking.status.in_([
-                    BookingStatus.PENDING,
-                    BookingStatus.CONFIRMED,
-                ]),
+                Booking.resource_id == resource_id,
+                Booking.status.in_(ACTIVE_STATUSES),
+                Booking.ends_at > now,
             )
         )
         return result.scalar_one()
@@ -45,7 +58,6 @@ class BookingRepository:
     async def create(self, booking: Booking) -> Booking:
         self.session.add(booking)
         await self.session.flush()
-        await self.session.refresh(booking)
         return booking
 
     async def list_bookings(
@@ -85,18 +97,16 @@ class BookingRepository:
                 Booking.starts_at < date_to
             )
 
-        sort_field = sort.lstrip("-")
         order_column = (
             Booking.created_at
-            if sort_field == "created_at"
+            if sort.lstrip("-") == "created_at"
             else Booking.starts_at
         )
 
-        query = query.order_by(
-            order_column.desc()
-            if sort.startswith("-")
-            else order_column.asc()
-        )
+        if sort.startswith("-"):
+            query = query.order_by(order_column.desc(), Booking.id.desc())
+        else:
+            query = query.order_by(order_column.asc(), Booking.id.asc())
 
         result = await self.session.execute(
             query.offset(offset).limit(limit)
