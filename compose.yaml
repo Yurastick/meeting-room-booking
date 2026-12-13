@@ -1,0 +1,80 @@
+name: meeting-room-booking
+
+services:
+  db:
+    image: postgres:16.4-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-meeting_booking}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?задайте POSTGRES_PASSWORD в .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+
+  # Заглушка производственного календаря: тот же образ, другая команда.
+  calendar:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    command:
+      - uvicorn
+      - stub_calendar.main:app
+      - --host
+      - 0.0.0.0
+      - --port
+      - "9000"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - |
+          import urllib.request
+          urllib.request.urlopen("http://127.0.0.1:9000/20260105").read()
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-meeting_booking}
+      SECRET_KEY: ${SECRET_KEY:?задайте SECRET_KEY в .env}
+      CALENDAR_BASE_URL: http://calendar:9000
+    depends_on:
+      db:
+        condition: service_healthy
+      calendar:
+        condition: service_healthy
+    ports:
+      - "8000:8000"
+    # Миграции и сид применяются при старте контейнера.
+    command:
+      - sh
+      - -c
+      - alembic upgrade head && python seed.py && uvicorn app.main:app --host 0.0.0.0 --port 8000
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - |
+          import urllib.request
+          assert urllib.request.urlopen("http://127.0.0.1:8000/api/v1/health").status == 200
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+volumes:
+  pgdata:
