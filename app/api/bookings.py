@@ -84,6 +84,9 @@ async def list_bookings(
 
     limit = min(limit, 100)
 
+    # Сотрудник видит только свои брони, администратор — все.
+    owner_id = None if current_user.role == "admin" else current_user.id
+
     items, total = await BookingService(session).list_bookings(
         limit=limit,
         offset=offset,
@@ -92,6 +95,7 @@ async def list_bookings(
         date_from=date_from,
         date_to=date_to,
         sort=sort,
+        owner_id=owner_id,
     )
 
     return {

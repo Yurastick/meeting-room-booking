@@ -103,3 +103,22 @@ async def test_booking_on_past_date_is_rejected_with_field(alice, resource):
 
     assert response.status_code == 422
     assert response.json()["error"]["details"][0]["field"] == "starts_at"
+
+
+async def test_employee_sees_only_own_bookings(alice, bob, admin, resource):
+    """Сотрудник видит в списке только свои брони, администратор — все."""
+    created = await alice.post("/bookings", json=slot(resource["id"]), headers=idem())
+    assert created.status_code == 201, created.text
+
+    own = await alice.get("/bookings", params={"resource_id": resource["id"]})
+    assert own.json()["pagination"]["total"] == 1
+
+    foreign = await bob.get("/bookings", params={"resource_id": resource["id"]})
+    assert foreign.json()["pagination"]["total"] == 0, (
+        "Сотрудник не должен видеть брони другого сотрудника"
+    )
+
+    everything = await admin.get("/bookings", params={"resource_id": resource["id"]})
+    assert everything.json()["pagination"]["total"] == 1, (
+        "Администратор видит все брони"
+    )

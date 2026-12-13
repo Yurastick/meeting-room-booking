@@ -68,9 +68,14 @@ class BookingRepository:
         date_from: datetime | None = None,
         date_to: datetime | None = None,
         sort: str = "starts_at",
+        owner_id: int | None = None,
     ) -> tuple[list[Booking], int]:
         query = select(Booking)
         count_query = select(func.count(Booking.id))
+        # owner_id=None — админский режим (видит все брони).
+        if owner_id is not None:
+            query = query.where(Booking.user_id == owner_id)
+            count_query = count_query.where(Booking.user_id == owner_id)
 
         if resource_id is not None:
             query = query.where(Booking.resource_id == resource_id)
