@@ -20,7 +20,6 @@ from __future__ import annotations
 import asyncio
 import random
 from datetime import date
-from time import monotonic
 
 import httpx
 
@@ -42,15 +41,14 @@ class CalendarClient:
         read_timeout: float = 2.0,
         retries: int = 2,
         backoff_base: float = 0.2,
-        cache_ttl: float = 300.0,
     ) -> None:
         self._http = http
         self._base_url = base_url.rstrip("/")
         self._timeout = httpx.Timeout(read_timeout, connect=connect_timeout)
         self._retries = retries
         self._backoff_base = backoff_base
-        self._cache_ttl = cache_ttl
-        self._cache: dict[date, tuple[bool, float]] = {}
+        self._cache: dict[date, bool] = {}
+        self._locks: dict[date, asyncio.Lock] = {}
 
     async def is_working_day(self, day: date) -> tuple[bool, bool]:
         """
@@ -60,19 +58,22 @@ class CalendarClient:
         правилом. Если календарь ответил отказом (4xx, 100, мусор), бросается
         ``CalendarRejected`` — бронь по такому ответу не создаётся.
         """
-        if self._cache_ttl > 0:
-            cached = self._cache.get(day)
-            if cached is not None and monotonic() - cached[1] < self._cache_ttl:
-                return cached[0], False
+        # Два запроса на одну дату не должны одновременно уйти во внешний API.
+        if day in self._cache:
+            return self._cache[day], False
 
-        answer = await self._ask(day)
+        lock = self._locks.setdefault(day, asyncio.Lock())
+        async with lock:
+            if day in self._cache:
+                return self._cache[day], False
 
-        if answer is None:
-            return day.weekday() < 5, True
+            answer = await self._ask(day)
+            if answer is None:
+                # Аварийный ответ не сохраняем как достоверные данные.
+                return day.weekday() < 5, True
 
-        if self._cache_ttl > 0:
-            self._cache[day] = (answer, monotonic())
-        return answer, False
+            self._cache[day] = answer
+            return answer, False
 
     async def _ask(self, day: date) -> bool | None:
         url = f"{self._base_url}/{day.strftime('%Y%m%d')}"
@@ -90,13 +91,17 @@ class CalendarClient:
     async def _request(self, url: str) -> bool | None:
         try:
             response = await self._http.get(url, timeout=self._timeout)
-        except (httpx.TimeoutException, httpx.TransportError) as exc:
+        except (
+            httpx.TimeoutException,
+            httpx.NetworkError,
+            httpx.RemoteProtocolError,
+        ) as exc:
             raise CalendarUnavailable(str(exc)) from exc
 
         if response.status_code >= 500:
             raise CalendarUnavailable(f"upstream {response.status_code}")
 
-        if response.status_code >= 400:
+        if response.status_code != 200:
             raise CalendarRejected(f"upstream {response.status_code}")
 
         value = response.text.strip()

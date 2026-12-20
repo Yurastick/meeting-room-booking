@@ -1,14 +1,12 @@
-from sqlalchemy.ext.asyncio import AsyncSession
-
 from app.core.errors import ResourceNotFoundError
 from app.models.resource import Resource
-from app.repositories.resource import ResourceRepository
+from app.repositories.unit_of_work import UnitOfWork
 
 
 class ResourceService:
-    def __init__(self, session: AsyncSession) -> None:
-        self.session = session
-        self.repository = ResourceRepository(session)
+    def __init__(self, uow: UnitOfWork) -> None:
+        self.uow = uow
+        self.repository = uow.resources
 
     async def get_all(
         self,
@@ -53,7 +51,7 @@ class ResourceService:
             capacity=capacity,
             is_active=is_active,
         )
-        await self.session.commit()
-        await self.session.refresh(resource)
+        await self.uow.commit()
+        await self.uow.refresh(resource)
 
         return resource

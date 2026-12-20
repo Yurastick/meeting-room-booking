@@ -43,11 +43,7 @@ class EquipmentRepository:
         return equipment
 
     async def delete(self, equipment_id: int) -> None:
-        await self.session.execute(
-            delete(resource_equipment).where(
-                resource_equipment.c.equipment_id == equipment_id
-            )
-        )
+        # Связи удалит внешний ключ ON DELETE CASCADE после проверки БД.
         await self.session.execute(
             delete(Equipment).where(Equipment.id == equipment_id)
         )
@@ -96,30 +92,12 @@ class EquipmentRepository:
         )
         return list(result.scalars().all())
 
-    async def lock_by_id(self, equipment_id: int) -> None:
-        """FOR UPDATE на записи справочника: сериализует удаление оборудования."""
-        await self.session.execute(
-            select(Equipment.id).where(Equipment.id == equipment_id).with_for_update()
+    async def lock_inventory(self, *, shared: bool = False) -> None:
+        """Брони параллельны; изменение оборудования сериализовано с бронями."""
+        lock = (
+            func.pg_advisory_xact_lock_shared if shared else func.pg_advisory_xact_lock
         )
-
-    async def lock_for_resource(self, resource_id: int) -> None:
-        """
-        FOR SHARE на всё оборудование переговорки, в порядке id.
-
-        Создание брони берёт ту же блокировку, поэтому удаление оборудования
-        и создание брони на комнату с ним не могут пройти «мимо» друг друга:
-        это и закрывает check-then-act у EQUIPMENT_IN_USE.
-        """
-        await self.session.execute(
-            select(Equipment.id)
-            .join(
-                resource_equipment,
-                resource_equipment.c.equipment_id == Equipment.id,
-            )
-            .where(resource_equipment.c.resource_id == resource_id)
-            .order_by(Equipment.id)
-            .with_for_update(read=True)
-        )
+        await self.session.execute(select(lock(2, 0)))
 
     async def has_active_bookings(
         self,

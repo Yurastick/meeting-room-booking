@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from uuid import uuid4
 
 import pytest
@@ -197,3 +198,28 @@ async def test_delete_missing_equipment_is_404(admin):
 
     assert response.status_code == 404
     assert response.json()["error"]["code"] == "NOT_FOUND"
+
+
+async def test_concurrent_equipment_creation(admin):
+    name = f"race-{uuid4().hex[:8]}"
+    results = await asyncio.gather(
+        admin.post("/equipment", json={"name": name}),
+        admin.post("/equipment", json={"name": name}),
+    )
+    assert sorted(r.status_code for r in results) == [201, 409]
+    conflict = next(r for r in results if r.status_code == 409)
+    assert conflict.json()["error"]["code"] == "EQUIPMENT_ALREADY_EXISTS"
+
+
+async def test_concurrent_attachment(admin, resource):
+    created = await admin.post("/equipment", json={"name": f"attach-{uuid4().hex[:8]}"})
+    assert created.status_code == 201
+    eid = created.json()["id"]
+    path = f"/resources/{resource['id']}/equipment"
+    results = await asyncio.gather(
+        admin.post(path, json={"equipment_id": eid}),
+        admin.post(path, json={"equipment_id": eid}),
+    )
+    assert sorted(r.status_code for r in results) == [201, 409]
+    conflict = next(r for r in results if r.status_code == 409)
+    assert conflict.json()["error"]["code"] == "EQUIPMENT_ALREADY_ATTACHED"

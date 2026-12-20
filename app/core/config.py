@@ -20,15 +20,6 @@ class Settings(BaseSettings):
     calendar_connect_timeout: float = 2.0
     calendar_read_timeout: float = 2.0
     calendar_retries: int = 2
-    # Кэш ответов календаря живёт на уровне процесса (один клиент на приложение).
-    # 0 — кэш выключен.
-    calendar_cache_ttl: float = 300.0
-
-    # Область лимита активных броней: employee — на сотрудника целиком (как в
-    # брифе), room — на пару «сотрудник + переговорка» (режим для приёмочного
-    # комплекта, который создаёт одному сотруднику больше пяти броней за прогон).
-    booking_limit_scope: str = "employee"
-
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",

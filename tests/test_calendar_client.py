@@ -7,6 +7,7 @@
 * 5xx/таймаут — запасное правило «будни» с признаком stale.
 """
 
+import asyncio
 from datetime import date
 
 import httpx
@@ -17,14 +18,13 @@ from app.services.calendar import CalendarClient, CalendarRejected
 pytestmark = pytest.mark.asyncio
 
 
-def _client(handler, cache_ttl: float = 300.0) -> CalendarClient:
+def _client(handler) -> CalendarClient:
     http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     return CalendarClient(
         http,
         base_url="http://calendar.test",
         retries=2,
         backoff_base=0.0,
-        cache_ttl=cache_ttl,
     )
 
 
@@ -80,3 +80,19 @@ async def test_5xx_falls_back_to_weekday_rule():
     working, stale = await client.is_working_day(date(2026, 12, 21))  # понедельник
     assert (working, stale) == (True, True)
     assert len(calls) == 3, "5xx повторяется: первоначальная попытка + 2 ретрая"
+
+
+async def test_same_day_is_requested_once_in_parallel():
+    calls = []
+
+    async def handler(request):
+        calls.append(request.url.path)
+        await asyncio.sleep(0.05)
+        return httpx.Response(200, text="0")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        client = CalendarClient(http, "http://calendar.test")
+        day = date(2026, 12, 21)
+        results = await asyncio.gather(*(client.is_working_day(day) for _ in range(5)))
+        assert results == [(True, False)] * 5
+        assert len(calls) == 1

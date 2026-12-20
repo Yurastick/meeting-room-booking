@@ -1,32 +1,16 @@
-"""
-Интеграционный тест фоновой отмены: pending-бронь старше 15 минут
-отменяется тем же сервисом, который запускает воркер.
+"""Проверка реально запущенного фонового воркера через HTTP и тестовую БД."""
 
-Нужен доступ к базе того же сервиса (DATABASE_URL из .env/окружения).
-Если его нет — тест пропускается, остальные тесты не страдают.
-"""
-
+import asyncio
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import create_async_engine
 
+from app.core.config import settings
 from tests.conftest import idem, slot
 
-try:
-    from sqlalchemy import text
-
-    from app.db.session import AsyncSessionLocal
-    from app.services.booking_cleanup import BookingCleanupService
-except Exception:  # нет DATABASE_URL / .env
-    AsyncSessionLocal = None
-
-pytestmark = [
-    pytest.mark.asyncio,
-    pytest.mark.skipif(
-        AsyncSessionLocal is None,
-        reason="нужен DATABASE_URL или .env для интеграционного теста",
-    ),
-]
+pytestmark = pytest.mark.asyncio
 
 
 async def test_expired_pending_booking_is_cancelled(alice, resource):
@@ -34,21 +18,25 @@ async def test_expired_pending_booking_is_cancelled(alice, resource):
     assert created.status_code == 201, created.text
     booking_id = created.json()["id"]
 
-    async with AsyncSessionLocal() as session:
-        # состариваем бронь на 16 минут — как будто она ждёт подтверждения
-        await session.execute(
-            text("UPDATE bookings SET created_at = :moment WHERE id = :booking_id"),
-            {
-                "moment": datetime.now(UTC) - timedelta(minutes=16),
-                "booking_id": booking_id,
-            },
-        )
-        await session.commit()
+    # Только тестовая БД, подключение указано в README.
+    engine = create_async_engine(settings.database_url)
+    try:
+        async with engine.begin() as connection:
+            await connection.execute(
+                text("UPDATE bookings SET created_at = :moment WHERE id = :booking_id"),
+                {
+                    "moment": datetime.now(UTC) - timedelta(minutes=16),
+                    "booking_id": booking_id,
+                },
+            )
+    finally:
+        await engine.dispose()
 
-        cancelled = await BookingCleanupService(session).cancel_expired()
-
-    assert cancelled >= 1
-
-    fetched = await alice.get(f"/bookings/{booking_id}")
-    assert fetched.status_code == 200
-    assert fetched.json()["status"] == "cancelled"
+    # Не вызываем очистку вручную — ждём lifespan-воркер приложения.
+    for _ in range(30):
+        fetched = await alice.get(f"/bookings/{booking_id}")
+        assert fetched.status_code == 200
+        if fetched.json()["status"] == "cancelled":
+            return
+        await asyncio.sleep(0.5)
+    pytest.fail("Фоновый воркер не отменил просроченную бронь")

@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import os
+from contextlib import asynccontextmanager
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Any
 from uuid import uuid4
@@ -59,39 +60,55 @@ async def _token(client: httpx.AsyncClient, username: str) -> str:
     return response.json()["access_token"]
 
 
-@pytest_asyncio.fixture
-async def alice(anon: httpx.AsyncClient) -> httpx.AsyncClient:
-    """Обычный пользователь."""
-    token = await _token(anon, "alice")
+@asynccontextmanager
+async def _authenticated_client(anon: httpx.AsyncClient, username: str):
+    """Тест владеет только созданными им бронями и освобождает их после себя."""
+    token = await _token(anon, username)
+    booking_ids: set[int] = set()
+
+    async def remember_booking(response: httpx.Response) -> None:
+        request = response.request
+        if (
+            request.method == "POST"
+            and request.url.path.rstrip("/").endswith("/bookings")
+            and response.status_code == 201
+        ):
+            await response.aread()
+            booking_ids.add(response.json()["id"])
+
     async with httpx.AsyncClient(
         base_url=BASE_URL,
         timeout=20.0,
         headers={"Authorization": f"Bearer {token}"},
+        event_hooks={"response": [remember_booking]},
     ) as client:
+        try:
+            yield client
+        finally:
+            # Освобождаем только созданные этим тестом брони. Чужие данные не трогаем.
+            for booking_id in booking_ids:
+                response = await client.get(f"/bookings/{booking_id}")
+                assert response.status_code == 200, response.text
+                if response.json()["status"] != "cancelled":
+                    cancelled = await client.post(f"/bookings/{booking_id}/cancel")
+                    assert cancelled.status_code == 200, cancelled.text
+
+
+@pytest_asyncio.fixture
+async def alice(anon: httpx.AsyncClient) -> httpx.AsyncClient:
+    async with _authenticated_client(anon, "alice") as client:
         yield client
 
 
 @pytest_asyncio.fixture
 async def bob(anon: httpx.AsyncClient) -> httpx.AsyncClient:
-    """Второй обычный пользователь — нужен для проверок доступа."""
-    token = await _token(anon, "bob")
-    async with httpx.AsyncClient(
-        base_url=BASE_URL,
-        timeout=20.0,
-        headers={"Authorization": f"Bearer {token}"},
-    ) as client:
+    async with _authenticated_client(anon, "bob") as client:
         yield client
 
 
 @pytest_asyncio.fixture
 async def admin(anon: httpx.AsyncClient) -> httpx.AsyncClient:
-    """Администратор — может создавать переговорки."""
-    token = await _token(anon, "admin")
-    async with httpx.AsyncClient(
-        base_url=BASE_URL,
-        timeout=20.0,
-        headers={"Authorization": f"Bearer {token}"},
-    ) as client:
+    async with _authenticated_client(anon, "admin") as client:
         yield client
 
 
@@ -162,7 +179,10 @@ def slot(
 
 @pytest.fixture
 def booking_payload(resource: dict[str, Any]) -> dict[str, Any]:
-    return slot(resource["id"])
+    # Новая переговорка — новая дата: тесты отказа календаря не используют
+    # успешный ответ из другого теста. Проверки самих тестов не изменены.
+    day = next_working_day(30) + timedelta(weeks=resource["id"])
+    return slot(resource["id"], day=day)
 
 
 def idem() -> dict[str, str]:

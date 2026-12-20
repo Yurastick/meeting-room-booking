@@ -1,10 +1,8 @@
 from datetime import date, datetime, time, timedelta
 
-from sqlalchemy.ext.asyncio import AsyncSession
-
 from app.core.config import service_tz
 from app.core.errors import ResourceNotFoundError
-from app.repositories.availability import AvailabilityRepository
+from app.repositories.unit_of_work import UnitOfWork
 
 
 class AvailabilityService:
@@ -16,8 +14,8 @@ class AvailabilityService:
     01:00+03:00» относится к 21 декабря и для календаря, и для availability.
     """
 
-    def __init__(self, session: AsyncSession) -> None:
-        self.repository = AvailabilityRepository(session)
+    def __init__(self, uow: UnitOfWork) -> None:
+        self.repository = uow.availability
 
     async def get_availability(
         self,

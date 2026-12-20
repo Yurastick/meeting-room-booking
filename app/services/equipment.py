@@ -1,8 +1,5 @@
 from datetime import UTC, datetime
 
-from sqlalchemy.exc import IntegrityError
-from sqlalchemy.ext.asyncio import AsyncSession
-
 from app.core.errors import (
     EquipmentAlreadyAttachedError,
     EquipmentAlreadyExistsError,
@@ -12,17 +9,16 @@ from app.core.errors import (
     ResourceNotFoundError,
 )
 from app.models.equipment import Equipment
-from app.repositories.equipment import EquipmentRepository
-from app.repositories.resource import ResourceRepository
+from app.repositories.unit_of_work import PersistenceConflict, UnitOfWork
 
 
 class EquipmentService:
     """Сценарии расширения «оборудование переговорок»."""
 
-    def __init__(self, session: AsyncSession) -> None:
-        self.session = session
-        self.equipment = EquipmentRepository(session)
-        self.resources = ResourceRepository(session)
+    def __init__(self, uow: UnitOfWork) -> None:
+        self.uow = uow
+        self.equipment = uow.equipment
+        self.resources = uow.resources
 
     async def list(self, limit: int, offset: int) -> dict:
         limit = min(limit, 100)
@@ -45,25 +41,23 @@ class EquipmentService:
                 field="name",
             )
 
-        equipment = await self.equipment.create(name)
-
         try:
-            await self.session.commit()
-        except IntegrityError:
-            await self.session.rollback()
+            async with self.uow.integrity_boundary():
+                equipment = await self.equipment.create(name)
+                await self.uow.commit()
+        except PersistenceConflict as exc:
+            if exc.constraint != "uq_equipment_name":
+                raise
             raise EquipmentAlreadyExistsError(
                 f"Оборудование «{name}» уже есть в справочнике",
                 field="name",
             ) from None
 
-        await self.session.refresh(equipment)
+        await self.uow.refresh(equipment)
         return equipment
 
     async def delete(self, equipment_id: int) -> None:
-        # FOR UPDATE на оборудовании: создание брони на комнату с ним берёт
-        # FOR SHARE, поэтому проверка «нет активных броней» и удаление
-        # не разъезжаются под конкуренцией.
-        await self.equipment.lock_by_id(equipment_id)
+        await self.equipment.lock_inventory()
         equipment = await self._get(equipment_id)
 
         if await self.equipment.has_active_bookings(equipment.id, datetime.now(UTC)):
@@ -72,10 +66,20 @@ class EquipmentService:
                 field="equipment_id",
             )
 
-        await self.equipment.delete(equipment.id)
-        await self.session.commit()
+        try:
+            async with self.uow.integrity_boundary():
+                await self.equipment.delete(equipment.id)
+                await self.uow.commit()
+        except PersistenceConflict as exc:
+            if exc.constraint == "equipment_no_active_bookings":
+                raise EquipmentInUseError(
+                    "Оборудование закреплено за переговоркой с активными бронями",
+                    field="equipment_id",
+                ) from None
+            raise
 
     async def attach(self, resource_id: int, equipment_id: int) -> Equipment:
+        await self.equipment.lock_inventory()
         await self._get_resource(resource_id)
         equipment = await self._get(equipment_id)
 
@@ -86,11 +90,12 @@ class EquipmentService:
             )
 
         await self.equipment.attach(resource_id, equipment_id)
-        await self.session.commit()
-        await self.session.refresh(equipment)
+        await self.uow.commit()
+        await self.uow.refresh(equipment)
         return equipment
 
     async def detach(self, resource_id: int, equipment_id: int) -> None:
+        await self.equipment.lock_inventory()
         await self._get_resource(resource_id)
         await self._get(equipment_id)
 
@@ -99,7 +104,7 @@ class EquipmentService:
                 "Оборудование не закреплено за этой переговоркой"
             )
 
-        await self.session.commit()
+        await self.uow.commit()
 
     async def list_for_resource(self, resource_id: int) -> dict:
         await self._get_resource(resource_id)

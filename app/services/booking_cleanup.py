@@ -10,36 +10,27 @@ import asyncio
 import logging
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy.ext.asyncio import AsyncSession
-
 from app.db.session import AsyncSessionLocal
-from app.models.booking import BookingStatus
-from app.repositories.booking import BookingRepository
+from app.repositories.unit_of_work import UnitOfWork
 from app.services.booking import PENDING_TTL_MINUTES
 
 logger = logging.getLogger(__name__)
 
-CHECK_INTERVAL_SECONDS = 30.0
+CHECK_INTERVAL_SECONDS = 5.0
 
 
 class BookingCleanupService:
-    def __init__(self, session: AsyncSession) -> None:
-        self.session = session
-        self.bookings = BookingRepository(session)
+    def __init__(self, uow: UnitOfWork) -> None:
+        self.uow = uow
+        self.bookings = uow.bookings
 
     async def cancel_expired(self) -> int:
         """Отменяет pending-брони старше PENDING_TTL_MINUTES."""
         deadline = datetime.now(UTC) - timedelta(minutes=PENDING_TTL_MINUTES)
 
-        expired = await self.bookings.get_expired_pending(deadline)
-
-        for booking in expired:
-            booking.status = BookingStatus.CANCELLED
-
-        if expired:
-            await self.session.commit()
-
-        return len(expired)
+        cancelled = await self.bookings.cancel_expired_pending(deadline)
+        await self.uow.commit()
+        return cancelled
 
 
 async def booking_cleanup_worker(
@@ -48,7 +39,9 @@ async def booking_cleanup_worker(
     while True:
         try:
             async with AsyncSessionLocal() as session:
-                cancelled = await BookingCleanupService(session).cancel_expired()
+                cancelled = await BookingCleanupService(
+                    UnitOfWork(session)
+                ).cancel_expired()
 
                 if cancelled:
                     logger.info("Автоматически отменено бронирований: %s", cancelled)

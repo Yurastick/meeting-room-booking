@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, date, datetime, timedelta
 from datetime import time as dtime
 from uuid import uuid4
@@ -23,9 +24,6 @@ async def test_active_booking_limit_is_per_employee(bob, admin):
     """
     Пять активных броней сотрудника — предел, шестая отклоняется в любой комнате.
 
-    Если сервис запущен с BOOKING_LIMIT_SCOPE=room (режим приёмочного комплекта),
-    лимит действует на переговорку — тест пропускается: это настройка тестового
-    окружения, а не другое правило.
     """
     rooms = []
     for index in range(6):
@@ -45,9 +43,6 @@ async def test_active_booking_limit_is_per_employee(bob, admin):
         assert created.status_code == 201, created.text
 
     sixth = await bob.post("/bookings", json=slot(rooms[5], hour=15), headers=idem())
-
-    if sixth.status_code == 201:
-        pytest.skip("сервер запущен в режиме BOOKING_LIMIT_SCOPE=room")
 
     assert sixth.status_code == 409
     assert sixth.json()["error"]["code"] == "BOOKING_LIMIT_REACHED"
@@ -216,3 +211,68 @@ async def test_availability_day_matches_calendar_day(alice, resource):
         slot_start = datetime.fromisoformat(item["starts_at"])
         slot_end = datetime.fromisoformat(item["ends_at"])
         assert slot_end <= start or slot_start >= end
+
+
+async def test_parallel_replay_at_active_limit(alice, resource):
+    for hour in range(9, 13):
+        first = await alice.post(
+            "/bookings", json=slot(resource["id"], hour=hour), headers=idem()
+        )
+        assert first.status_code == 201, first.text
+
+    payload = slot(resource["id"], hour=13)
+    key = idem()
+    results = await asyncio.gather(
+        *[alice.post("/bookings", json=payload, headers=key) for _ in range(5)]
+    )
+    assert all(r.status_code == 201 for r in results), [r.text for r in results]
+    assert len({r.json()["id"] for r in results}) == 1
+
+    sixth = await alice.post(
+        "/bookings", json=slot(resource["id"], hour=14), headers=idem()
+    )
+    assert sixth.status_code == 409
+    assert sixth.json()["error"]["code"] == "BOOKING_LIMIT_REACHED"
+
+
+async def test_parallel_limit_across_rooms(bob, admin):
+    rooms = []
+    for _ in range(6):
+        result = await admin.post(
+            "/resources", json={"name": f"race-{uuid4().hex[:8]}", "capacity": 4}
+        )
+        assert result.status_code == 201
+        rooms.append(result.json()["id"])
+
+    results = await asyncio.gather(
+        *[bob.post("/bookings", json=slot(room), headers=idem()) for room in rooms]
+    )
+    assert sum(r.status_code == 201 for r in results) == 5
+    conflicts = [r for r in results if r.status_code != 201]
+    assert len(conflicts) == 1
+    assert conflicts[0].status_code == 409
+    assert conflicts[0].json()["error"]["code"] == "BOOKING_LIMIT_REACHED"
+
+
+async def test_parallel_overlap_between_users(alice, bob, resource):
+    results = await asyncio.gather(
+        alice.post("/bookings", json=slot(resource["id"]), headers=idem()),
+        bob.post("/bookings", json=slot(resource["id"]), headers=idem()),
+    )
+    assert sorted(r.status_code for r in results) == [201, 409]
+    conflict = next(r for r in results if r.status_code == 409)
+    assert conflict.json()["error"]["code"] == "SLOT_TAKEN"
+
+
+async def test_parallel_confirm_cancel_do_not_resurrect(alice, booking_payload):
+    created = await alice.post("/bookings", json=booking_payload, headers=idem())
+    assert created.status_code == 201
+    booking_id = created.json()["id"]
+    confirmed, cancelled = await asyncio.gather(
+        alice.post(f"/bookings/{booking_id}/confirm"),
+        alice.post(f"/bookings/{booking_id}/cancel"),
+    )
+    assert cancelled.status_code == 200
+    assert confirmed.status_code in (200, 409)
+    final = await alice.get(f"/bookings/{booking_id}")
+    assert final.json()["status"] == "cancelled"

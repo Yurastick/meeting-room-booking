@@ -1,8 +1,11 @@
 from fastapi import APIRouter, Depends, Query, Response, status
-from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.dependencies import get_current_admin, get_current_user, get_db
 from app.models.user import User
+from app.routers.dependencies import (
+    get_current_admin,
+    get_current_user,
+    get_equipment_service,
+)
 from app.schemas.equipment import (
     EquipmentCreate,
     EquipmentList,
@@ -19,9 +22,9 @@ async def list_equipment(
     limit: int = Query(default=20, ge=1),
     offset: int = Query(default=0, ge=0),
     current_user: User = Depends(get_current_user),
-    session: AsyncSession = Depends(get_db),
+    service: EquipmentService = Depends(get_equipment_service),
 ):
-    return await EquipmentService(session).list(min(limit, 100), offset)
+    return await service.list(min(limit, 100), offset)
 
 
 @router.post(
@@ -33,9 +36,9 @@ async def create_equipment(
     data: EquipmentCreate,
     response: Response,
     current_admin: User = Depends(get_current_admin),
-    session: AsyncSession = Depends(get_db),
+    service: EquipmentService = Depends(get_equipment_service),
 ):
-    equipment = await EquipmentService(session).create(data.name)
+    equipment = await service.create(data.name)
 
     response.headers["Location"] = f"/api/v1/equipment/{equipment.id}"
     return equipment
@@ -50,10 +53,10 @@ async def list_equipment_resources(
     limit: int = Query(default=20, ge=1),
     offset: int = Query(default=0, ge=0),
     current_user: User = Depends(get_current_user),
-    session: AsyncSession = Depends(get_db),
+    service: EquipmentService = Depends(get_equipment_service),
 ):
     """Переговорки, за которыми закреплено оборудование (фильтр расширения)."""
-    return await EquipmentService(session).list_resources(equipment_id, limit, offset)
+    return await service.list_resources(equipment_id, limit, offset)
 
 
 @router.delete(
@@ -63,6 +66,6 @@ async def list_equipment_resources(
 async def delete_equipment(
     equipment_id: int,
     current_admin: User = Depends(get_current_admin),
-    session: AsyncSession = Depends(get_db),
+    service: EquipmentService = Depends(get_equipment_service),
 ):
-    await EquipmentService(session).delete(equipment_id)
+    await service.delete(equipment_id)

@@ -9,19 +9,16 @@ from fastapi import (
     Response,
     status,
 )
-from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.dependencies import (
-    get_calendar_client,
-    get_current_user,
-    get_db,
-)
 from app.core.errors import BadRequestError
 from app.models.booking import BookingStatus
 from app.models.user import User
+from app.routers.dependencies import (
+    get_booking_service,
+    get_current_user,
+)
 from app.schemas.booking import BookingCreate, BookingList, BookingResponse
 from app.services.booking import BookingService
-from app.services.calendar import CalendarClient
 
 router = APIRouter(prefix="/bookings", tags=["bookings"])
 
@@ -38,10 +35,9 @@ async def create_booking(
     response: Response,
     idempotency_key: UUID = Header(..., alias="Idempotency-Key"),
     current_user: User = Depends(get_current_user),
-    session: AsyncSession = Depends(get_db),
-    calendar: CalendarClient = Depends(get_calendar_client),
+    service: BookingService = Depends(get_booking_service),
 ):
-    booking = await BookingService(session, calendar).create_booking(
+    booking = await service.create_booking(
         user_id=current_user.id,
         resource_id=data.resource_id,
         starts_at=data.starts_at,
@@ -67,14 +63,20 @@ async def list_bookings(
     date_to: datetime | None = Query(default=None, alias="to"),
     sort: str = "starts_at",
     current_user: User = Depends(get_current_user),
-    session: AsyncSession = Depends(get_db),
+    service: BookingService = Depends(get_booking_service),
 ):
-    if sort.lstrip("-") not in ALLOWED_SORT_FIELDS:
+    if sort not in ALLOWED_SORT_FIELDS | {f"-{field}" for field in ALLOWED_SORT_FIELDS}:
         raise BadRequestError(
             "Недопустимое значение параметра sort",
             field="sort",
             issue="enum",
         )
+
+    if any(
+        value is not None and value.utcoffset() is None
+        for value in (date_from, date_to)
+    ):
+        raise BadRequestError("Укажите часовой пояс в from и to", field="from")
 
     if date_from is not None and date_to is not None and date_from >= date_to:
         raise BadRequestError(
@@ -85,7 +87,7 @@ async def list_bookings(
     limit = min(limit, 100)
 
     # Одно правило для всех ролей: в списке только свои брони.
-    items, total = await BookingService(session).list_bookings(
+    items, total = await service.list_bookings(
         limit=limit,
         offset=offset,
         owner_id=current_user.id,
@@ -111,24 +113,24 @@ async def list_bookings(
 async def get_booking(
     booking_id: int,
     current_user: User = Depends(get_current_user),
-    session: AsyncSession = Depends(get_db),
+    service: BookingService = Depends(get_booking_service),
 ):
-    return await BookingService(session).get_by_id(booking_id, current_user.id)
+    return await service.get_by_id(booking_id, current_user.id)
 
 
 @router.post("/{booking_id}/confirm", response_model=BookingResponse)
 async def confirm_booking(
     booking_id: int,
     current_user: User = Depends(get_current_user),
-    session: AsyncSession = Depends(get_db),
+    service: BookingService = Depends(get_booking_service),
 ):
-    return await BookingService(session).confirm_booking(booking_id, current_user.id)
+    return await service.confirm_booking(booking_id, current_user.id)
 
 
 @router.post("/{booking_id}/cancel", response_model=BookingResponse)
 async def cancel_booking(
     booking_id: int,
     current_user: User = Depends(get_current_user),
-    session: AsyncSession = Depends(get_db),
+    service: BookingService = Depends(get_booking_service),
 ):
-    return await BookingService(session).cancel_booking(booking_id, current_user.id)
+    return await service.cancel_booking(booking_id, current_user.id)

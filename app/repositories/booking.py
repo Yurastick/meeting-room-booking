@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import func, select
+from sqlalchemy import exists, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.booking import Booking, BookingStatus
@@ -12,10 +12,13 @@ class BookingRepository:
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
 
-    async def get_by_id(self, booking_id: int) -> Booking | None:
-        result = await self.session.execute(
-            select(Booking).where(Booking.id == booking_id)
-        )
+    async def get_by_id(
+        self, booking_id: int, *, for_update: bool = False
+    ) -> Booking | None:
+        query = select(Booking).where(Booking.id == booking_id)
+        if for_update:
+            query = query.with_for_update()
+        result = await self.session.execute(query)
         return result.scalar_one_or_none()
 
     async def get_by_idempotency_key(
@@ -31,31 +34,31 @@ class BookingRepository:
         )
         return result.scalar_one_or_none()
 
-    async def count_active(
-        self,
-        user_id: int,
-        now: datetime,
-        resource_id: int | None = None,
-    ) -> int:
-        """
-        Активные брони сотрудника (pending или confirmed и ещё не закончились).
-
-        ``resource_id=None`` — лимит на сотрудника целиком, как в брифе.
-        ``resource_id`` передан — лимит в разрезе одной переговорки (режим
-        совместимости с приёмочным комплектом). Просроченные брони лимит
-        не занимают.
-        """
-        query = select(func.count(Booking.id)).where(
-            Booking.user_id == user_id,
-            Booking.status.in_(ACTIVE_STATUSES),
-            Booking.ends_at > now,
+    async def count_active(self, user_id: int, now: datetime) -> int:
+        """Все активные брони сотрудника, независимо от переговорки."""
+        result = await self.session.execute(
+            select(func.count(Booking.id)).where(
+                Booking.user_id == user_id,
+                Booking.status.in_(ACTIVE_STATUSES),
+                Booking.ends_at > now,
+            )
         )
-
-        if resource_id is not None:
-            query = query.where(Booking.resource_id == resource_id)
-
-        result = await self.session.execute(query)
         return result.scalar_one()
+
+    async def has_overlap(
+        self, resource_id: int, starts_at: datetime, ends_at: datetime
+    ) -> bool:
+        result = await self.session.execute(
+            select(
+                exists().where(
+                    Booking.resource_id == resource_id,
+                    Booking.status.in_(ACTIVE_STATUSES),
+                    Booking.starts_at < ends_at,
+                    Booking.ends_at > starts_at,
+                )
+            )
+        )
+        return bool(result.scalar_one())
 
     async def lock_user(self, user_id: int) -> None:
         """
@@ -120,14 +123,15 @@ class BookingRepository:
 
         return list(result.scalars().all()), count_result.scalar_one()
 
-    async def get_expired_pending(
-        self,
-        expiration_time: datetime,
-    ) -> list[Booking]:
+    async def cancel_expired_pending(self, expiration_time: datetime) -> int:
+        # Условие проверяется самой БД при UPDATE, в том числе после ожидания
+        # конкурентной транзакции. Уже подтверждённая бронь не отменяется.
         result = await self.session.execute(
-            select(Booking).where(
+            update(Booking)
+            .where(
                 Booking.status == BookingStatus.PENDING,
                 Booking.created_at <= expiration_time,
             )
+            .values(status=BookingStatus.CANCELLED)
         )
-        return list(result.scalars().all())
+        return int(result.rowcount)

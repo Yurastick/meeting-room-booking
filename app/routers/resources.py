@@ -1,10 +1,15 @@
 from datetime import date
 
 from fastapi import APIRouter, Depends, Query, Response, status
-from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.dependencies import get_current_admin, get_current_user, get_db
 from app.models.user import User
+from app.routers.dependencies import (
+    get_availability_service,
+    get_current_admin,
+    get_current_user,
+    get_equipment_service,
+    get_resource_service,
+)
 from app.schemas.equipment import (
     AttachEquipmentRequest,
     EquipmentList,
@@ -29,9 +34,9 @@ async def list_resources(
     offset: int = Query(default=0, ge=0),
     is_active: bool | None = None,
     current_user: User = Depends(get_current_user),
-    session: AsyncSession = Depends(get_db),
+    service: ResourceService = Depends(get_resource_service),
 ):
-    return await ResourceService(session).get_all(
+    return await service.get_all(
         limit=min(limit, 100),
         offset=offset,
         is_active=is_active,
@@ -47,9 +52,9 @@ async def create_resource(
     data: ResourceCreate,
     response: Response,
     current_admin: User = Depends(get_current_admin),
-    session: AsyncSession = Depends(get_db),
+    service: ResourceService = Depends(get_resource_service),
 ):
-    resource = await ResourceService(session).create(
+    resource = await service.create(
         name=data.name,
         capacity=data.capacity,
         is_active=data.is_active,
@@ -67,9 +72,9 @@ async def get_resource_availability(
     resource_id: int,
     date: date = Query(...),
     current_user: User = Depends(get_current_user),
-    session: AsyncSession = Depends(get_db),
+    service: AvailabilityService = Depends(get_availability_service),
 ):
-    return await AvailabilityService(session).get_availability(resource_id, date)
+    return await service.get_availability(resource_id, date)
 
 
 @router.get(
@@ -79,9 +84,9 @@ async def get_resource_availability(
 async def list_resource_equipment(
     resource_id: int,
     current_user: User = Depends(get_current_user),
-    session: AsyncSession = Depends(get_db),
+    service: EquipmentService = Depends(get_equipment_service),
 ):
-    return await EquipmentService(session).list_for_resource(resource_id)
+    return await service.list_for_resource(resource_id)
 
 
 @router.post(
@@ -94,9 +99,9 @@ async def attach_equipment(
     data: AttachEquipmentRequest,
     response: Response,
     current_admin: User = Depends(get_current_admin),
-    session: AsyncSession = Depends(get_db),
+    service: EquipmentService = Depends(get_equipment_service),
 ):
-    equipment = await EquipmentService(session).attach(resource_id, data.equipment_id)
+    equipment = await service.attach(resource_id, data.equipment_id)
 
     response.headers["Location"] = (
         f"/api/v1/resources/{resource_id}/equipment/{equipment.id}"
@@ -112,15 +117,15 @@ async def detach_equipment(
     resource_id: int,
     equipment_id: int,
     current_admin: User = Depends(get_current_admin),
-    session: AsyncSession = Depends(get_db),
+    service: EquipmentService = Depends(get_equipment_service),
 ):
-    await EquipmentService(session).detach(resource_id, equipment_id)
+    await service.detach(resource_id, equipment_id)
 
 
 @router.get("/{resource_id}", response_model=ResourceResponse)
 async def get_resource(
     resource_id: int,
     current_user: User = Depends(get_current_user),
-    session: AsyncSession = Depends(get_db),
+    service: ResourceService = Depends(get_resource_service),
 ):
-    return await ResourceService(session).get_by_id(resource_id)
+    return await service.get_by_id(resource_id)
