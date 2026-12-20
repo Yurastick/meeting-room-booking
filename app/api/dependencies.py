@@ -1,12 +1,10 @@
 from collections.abc import AsyncGenerator
 
-import httpx
 from fastapi import Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.auth import decode_access_token
-from app.core.config import settings
 from app.core.errors import ForbiddenError, UnauthorizedError
 from app.db.session import AsyncSessionLocal
 from app.models import User
@@ -21,32 +19,25 @@ async def get_db() -> AsyncGenerator[AsyncSession, None]:
         yield session
 
 
-def get_http_client(request: Request) -> httpx.AsyncClient:
-    """Единственный на приложение HTTP-клиент, созданный в lifespan."""
-    return request.app.state.http_client
+async def get_user_repository(
+    session: AsyncSession = Depends(get_db),
+) -> UserRepository:
+    return UserRepository(session)
 
 
-def get_calendar_client(
-    http: httpx.AsyncClient = Depends(get_http_client),
-) -> CalendarClient:
+def get_calendar_client(request: Request) -> CalendarClient:
     """
-    Клиент календаря на один запрос.
+    Единственный на приложение клиент календаря (создан в lifespan).
 
-    Транспорт общий, кэш дней — свой у каждого запроса: так сбой календаря
-    виден вызывающему коду сразу, а не маскируется чужим успешным ответом.
+    Его кэш дней общий для всех запросов, поэтому один и тот же день
+    запрашивается у внешнего сервиса один раз.
     """
-    return CalendarClient(
-        http,
-        base_url=settings.calendar_base_url,
-        connect_timeout=settings.calendar_connect_timeout,
-        read_timeout=settings.calendar_read_timeout,
-        retries=settings.calendar_retries,
-    )
+    return request.app.state.calendar
 
 
 async def get_current_user(
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
-    session: AsyncSession = Depends(get_db),
+    users: UserRepository = Depends(get_user_repository),
 ) -> User:
     if credentials is None:
         raise UnauthorizedError("Требуется авторизация")
@@ -57,7 +48,7 @@ async def get_current_user(
     except (ValueError, KeyError, TypeError) as exc:
         raise UnauthorizedError("Недействительный токен") from exc
 
-    user = await UserRepository(session).get_by_id(user_id)
+    user = await users.get_by_id(user_id)
 
     if user is None:
         raise UnauthorizedError("Пользователь не найден")

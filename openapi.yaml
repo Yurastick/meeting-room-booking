@@ -75,18 +75,6 @@ paths:
             type: [boolean, "null"]
             default: null
           description: Фильтр по признаку активности. Без параметра возвращаются все.
-        - name: equipment_id
-          in: query
-          required: false
-          description: |
-            Фильтр по оборудованию: остаются только переговорки, за которыми
-            закреплено указанное оборудование. Параметр добавлен расширением,
-            без него выборка не меняется.
-          schema:
-            type: [integer, "null"]
-            format: int64
-            minimum: 1
-            default: null
       responses:
         "200":
           description: Страница списка переговорок
@@ -431,6 +419,33 @@ paths:
                       issue: business_rule
                       message: "Оборудование «Проектор Epson» уже есть в справочнике"
                   request_id: "req_5a1c9d02"
+        "422":
+          $ref: "#/components/responses/ValidationFailed"
+
+  /equipment/{equipment_id}/resources:
+    parameters:
+      - $ref: "#/components/parameters/EquipmentId"
+    get:
+      tags: [equipment]
+      operationId: listEquipmentResources
+      summary: Переговорки с оборудованием
+      description: |
+        Фильтр переговорок по оборудованию — операция расширения, ядро
+        (`GET /resources`) не расширяется новыми параметрами.
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Offset"
+      responses:
+        "200":
+          description: Страница переговорок, за которыми закреплено оборудование
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ResourceList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
         "422":
           $ref: "#/components/responses/ValidationFailed"
 

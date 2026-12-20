@@ -25,6 +25,7 @@ class EquipmentService:
         self.resources = ResourceRepository(session)
 
     async def list(self, limit: int, offset: int) -> dict:
+        limit = min(limit, 100)
         items, total = await self.equipment.get_all(limit, offset)
 
         return {
@@ -59,6 +60,10 @@ class EquipmentService:
         return equipment
 
     async def delete(self, equipment_id: int) -> None:
+        # FOR UPDATE на оборудовании: создание брони на комнату с ним берёт
+        # FOR SHARE, поэтому проверка «нет активных броней» и удаление
+        # не разъезжаются под конкуренцией.
+        await self.equipment.lock_by_id(equipment_id)
         equipment = await self._get(equipment_id)
 
         if await self.equipment.has_active_bookings(equipment.id, datetime.now(UTC)):
@@ -108,6 +113,27 @@ class EquipmentService:
                 "limit": len(items),
                 "offset": 0,
                 "has_more": False,
+            },
+        }
+
+    async def list_resources(self, equipment_id: int, limit: int, offset: int) -> dict:
+        """Фильтр переговорок по оборудованию — часть расширения, не ядра."""
+        await self._get(equipment_id)
+
+        limit = min(limit, 100)
+        resources, total = await self.resources.get_all(
+            limit=limit,
+            offset=offset,
+            equipment_id=equipment_id,
+        )
+
+        return {
+            "data": resources,
+            "pagination": {
+                "total": total,
+                "limit": limit,
+                "offset": offset,
+                "has_more": offset + len(resources) < total,
             },
         }
 

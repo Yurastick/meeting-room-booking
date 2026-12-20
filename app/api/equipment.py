@@ -8,6 +8,7 @@ from app.schemas.equipment import (
     EquipmentList,
     EquipmentResponse,
 )
+from app.schemas.resource import ResourceList
 from app.services.equipment import EquipmentService
 
 router = APIRouter(prefix="/equipment", tags=["equipment"])
@@ -15,12 +16,12 @@ router = APIRouter(prefix="/equipment", tags=["equipment"])
 
 @router.get("", response_model=EquipmentList)
 async def list_equipment(
-    limit: int = Query(default=20, ge=1, le=100),
+    limit: int = Query(default=20, ge=1),
     offset: int = Query(default=0, ge=0),
     current_user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_db),
 ):
-    return await EquipmentService(session).list(limit, offset)
+    return await EquipmentService(session).list(min(limit, 100), offset)
 
 
 @router.post(
@@ -38,6 +39,21 @@ async def create_equipment(
 
     response.headers["Location"] = f"/api/v1/equipment/{equipment.id}"
     return equipment
+
+
+@router.get(
+    "/{equipment_id}/resources",
+    response_model=ResourceList,
+)
+async def list_equipment_resources(
+    equipment_id: int,
+    limit: int = Query(default=20, ge=1),
+    offset: int = Query(default=0, ge=0),
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db),
+):
+    """Переговорки, за которыми закреплено оборудование (фильтр расширения)."""
+    return await EquipmentService(session).list_resources(equipment_id, limit, offset)
 
 
 @router.delete(

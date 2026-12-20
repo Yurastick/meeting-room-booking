@@ -55,23 +55,8 @@ def upgrade() -> None:
         unique=False,
     )
 
-    op.create_index(
-        'ix_bookings_resource_time',
-        'bookings',
-        ['resource_id', 'starts_at', 'ends_at'],
-        unique=False,
-    )
-    op.create_index(
-        'ix_bookings_user_status',
-        'bookings',
-        ['user_id', 'status'],
-        unique=False,
-    )
-
 
 def downgrade() -> None:
-    op.drop_index('ix_bookings_user_status', table_name='bookings')
-    op.drop_index('ix_bookings_resource_time', table_name='bookings')
     op.drop_index(
         'ix_resource_equipment_equipment_id',
         table_name='resource_equipment',

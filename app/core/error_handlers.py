@@ -1,12 +1,13 @@
 """
 Единая точка перевода исключений в HTTP-ответы.
 
-Ни один роутер не ловит доменные исключения сам: всё, что бросил слой
-``services``, попадает сюда и превращается в ``ErrorResponse`` из контракта.
+Соответствие «доменный код → HTTP-статус» живёт только здесь: доменные
+исключения статуса не знают.
 """
 
 from __future__ import annotations
 
+import logging
 from uuid import uuid4
 
 from fastapi import FastAPI, Request
@@ -15,6 +16,29 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.responses import JSONResponse
 
 from app.core.errors import DomainError
+
+logger = logging.getLogger(__name__)
+
+# Код ошибки → HTTP-статус. Единственное место в проекте, где это знание есть.
+STATUS_BY_CODE = {
+    "INVALID_REQUEST": 400,
+    "UNAUTHORIZED": 401,
+    "FORBIDDEN": 403,
+    "NOT_FOUND": 404,
+    "EQUIPMENT_NOT_ATTACHED": 404,
+    "INVALID_STATE": 409,
+    "SLOT_TAKEN": 409,
+    "BOOKING_LIMIT_REACHED": 409,
+    "IDEMPOTENCY_MISMATCH": 409,
+    "RESOURCE_INACTIVE": 409,
+    "EQUIPMENT_ALREADY_EXISTS": 409,
+    "EQUIPMENT_IN_USE": 409,
+    "EQUIPMENT_ALREADY_ATTACHED": 409,
+    "VALIDATION_ERROR": 422,
+    "NON_WORKING_DAY": 422,
+    "CALENDAR_REJECTED": 422,
+    "INTERNAL_ERROR": 500,
+}
 
 # Машинные коды для «транспортных» ошибок, у которых нет доменного исключения.
 _STATUS_CODES = {
@@ -81,12 +105,21 @@ def error_response(
 def register_exception_handlers(app: FastAPI) -> None:
     @app.exception_handler(DomainError)
     async def domain_exception_handler(request: Request, exc: DomainError):
+        status_code = STATUS_BY_CODE.get(exc.code, 500)
+        headers = {"WWW-Authenticate": "Bearer"} if status_code == 401 else None
+
+        if status_code >= 500:
+            logger.error(
+                "Доменная ошибка с неожиданным статусом: %s", exc.code, exc_info=exc
+            )
+
         return error_response(
             request=request,
             code=exc.code,
             message=exc.message,
-            status_code=exc.status_code,
+            status_code=status_code,
             details=exc.as_details(),
+            headers=headers,
         )
 
     @app.exception_handler(RequestValidationError)
@@ -138,6 +171,10 @@ def register_exception_handlers(app: FastAPI) -> None:
         request: Request,
         exc: Exception,
     ):
+        # Без лога 500 неотличима от «ничего не произошло»: пишем стек.
+        logger.exception(
+            "Необработанная ошибка: %s %s", request.method, request.url.path
+        )
         return error_response(
             request=request,
             code="INTERNAL_ERROR",

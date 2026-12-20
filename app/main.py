@@ -14,6 +14,7 @@ from app.core.config import settings
 from app.core.error_handlers import register_exception_handlers
 from app.db.session import engine
 from app.services.booking_cleanup import booking_cleanup_worker
+from app.services.calendar import CalendarClient
 
 logging.basicConfig(level=logging.INFO)
 
@@ -28,6 +29,17 @@ async def lifespan(app: FastAPI):
             connect=settings.calendar_connect_timeout,
         ),
         limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
+    )
+
+    # Один клиент календаря на приложение: его кэш дней общий для всех
+    # запросов, день запрашивается у внешнего сервиса один раз.
+    app.state.calendar = CalendarClient(
+        app.state.http_client,
+        base_url=settings.calendar_base_url,
+        connect_timeout=settings.calendar_connect_timeout,
+        read_timeout=settings.calendar_read_timeout,
+        retries=settings.calendar_retries,
+        cache_ttl=settings.calendar_cache_ttl,
     )
 
     cleanup_task = asyncio.create_task(booking_cleanup_worker())

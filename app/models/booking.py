@@ -12,6 +12,7 @@ from sqlalchemy import (
     UniqueConstraint,
     text,
 )
+from sqlalchemy.dialects.postgresql import ExcludeConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base
@@ -29,10 +30,21 @@ class Booking(Base):
     __table_args__ = (
         Index("ix_bookings_resource_id", "resource_id"),
         Index("ix_bookings_user_id", "user_id"),
+        Index("ix_bookings_resource_time", "resource_id", "starts_at", "ends_at"),
+        Index("ix_bookings_user_status", "user_id", "status"),
         UniqueConstraint(
             "user_id",
             "idempotency_key",
             name="uq_booking_user_idempotency",
+        ),
+        # То же ограничение, что и в миграции 9787555e9263: модель — источник
+        # схемы наравне с миграциями, autogenerate не должен пытаться его снять.
+        ExcludeConstraint(
+            (text("resource_id"), "="),
+            (text("tstzrange(starts_at, ends_at, '[)')"), "&&"),
+            name="bookings_no_time_overlap",
+            where=text("status IN ('pending', 'confirmed')"),
+            using="gist",
         ),
     )
 

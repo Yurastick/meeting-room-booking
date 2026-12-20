@@ -96,6 +96,31 @@ class EquipmentRepository:
         )
         return list(result.scalars().all())
 
+    async def lock_by_id(self, equipment_id: int) -> None:
+        """FOR UPDATE на записи справочника: сериализует удаление оборудования."""
+        await self.session.execute(
+            select(Equipment.id).where(Equipment.id == equipment_id).with_for_update()
+        )
+
+    async def lock_for_resource(self, resource_id: int) -> None:
+        """
+        FOR SHARE на всё оборудование переговорки, в порядке id.
+
+        Создание брони берёт ту же блокировку, поэтому удаление оборудования
+        и создание брони на комнату с ним не могут пройти «мимо» друг друга:
+        это и закрывает check-then-act у EQUIPMENT_IN_USE.
+        """
+        await self.session.execute(
+            select(Equipment.id)
+            .join(
+                resource_equipment,
+                resource_equipment.c.equipment_id == Equipment.id,
+            )
+            .where(resource_equipment.c.resource_id == resource_id)
+            .order_by(Equipment.id)
+            .with_for_update(read=True)
+        )
+
     async def has_active_bookings(
         self,
         equipment_id: int,

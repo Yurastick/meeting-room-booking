@@ -25,18 +25,16 @@ router = APIRouter(prefix="/resources", tags=["resources"])
 
 @router.get("", response_model=ResourceList)
 async def list_resources(
-    limit: int = Query(default=20, ge=1, le=100),
+    limit: int = Query(default=20, ge=1),
     offset: int = Query(default=0, ge=0),
     is_active: bool | None = None,
-    equipment_id: int | None = Query(default=None, ge=1),
     current_user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_db),
 ):
     return await ResourceService(session).get_all(
-        limit=limit,
+        limit=min(limit, 100),
         offset=offset,
         is_active=is_active,
-        equipment_id=equipment_id,
     )
 
 

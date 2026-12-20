@@ -1,10 +1,10 @@
 """
 Доменные ошибки сервиса.
 
-Здесь закреплены машинные коды (``error.code``) и HTTP-статусы — это
-единственное место в проекте, где правило домена превращается в HTTP-ответ.
-Слои ``services`` и ``repositories`` бросают эти исключения и ничего не знают
-про FastAPI.
+Ошибка несёт машинный код (``error.code``) и детализацию по полю. HTTP-статус
+ей не принадлежит: соответствие «код → статус» задано в одном месте —
+в обработчике исключений (``app/core/error_handlers.py``). Слой ``services``
+по-прежнему не знает про FastAPI.
 """
 
 from __future__ import annotations
@@ -16,7 +16,6 @@ class DomainError(Exception):
     """Базовая доменная ошибка."""
 
     code = "INTERNAL_ERROR"
-    status_code = 500
     issue = "business_rule"
 
     def __init__(
@@ -52,32 +51,26 @@ class DomainError(Exception):
 
 class BadRequestError(DomainError):
     code = "INVALID_REQUEST"
-    status_code = 400
 
 
 class ValidationError(DomainError):
     code = "VALIDATION_ERROR"
-    status_code = 422
 
 
 class NotFoundError(DomainError):
     code = "NOT_FOUND"
-    status_code = 404
 
 
 class ForbiddenError(DomainError):
     code = "FORBIDDEN"
-    status_code = 403
 
 
 class UnauthorizedError(DomainError):
     code = "UNAUTHORIZED"
-    status_code = 401
 
 
 class ConflictError(DomainError):
     code = "INVALID_STATE"
-    status_code = 409
 
 
 # ---------------------------------------------------------------------------
@@ -103,6 +96,10 @@ class BookingValidationError(ValidationError):
 
 class NonWorkingDayError(ValidationError):
     code = "NON_WORKING_DAY"
+
+
+class CalendarRejectedError(ValidationError):
+    code = "CALENDAR_REJECTED"
 
 
 class BookingLimitError(ConflictError):

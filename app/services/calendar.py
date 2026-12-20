@@ -1,16 +1,18 @@
 """
 Клиент производственного календаря (isdayoff.ru и его заглушка).
 
-Правила, которые здесь зашиты:
+Правила:
 
-* транспортный клиент (``httpx.AsyncClient``) — один на приложение, приходит
-  снаружи, здесь только используется;
+* ``httpx.AsyncClient`` — один на приложение, приходит снаружи;
+* один экземпляр ``CalendarClient`` на приложение (создаётся в lifespan),
+  поэтому кэш дней общий для всех запросов;
 * таймаут раздельный: на соединение и на чтение ответа;
 * повтор — только для таймаута, обрыва соединения и 5xx; на 4xx повторов нет;
-* ответы кэшируются: один и тот же день в рамках клиента запрашивается один раз;
-* недоступность календаря не роняет сервис: включается запасное правило
-  «рабочие дни — понедельник-пятница», а вызывающая сторона получает признак
-  ``stale`` и отдаёт его клиенту в поле ``calendar_data_stale``.
+* 4xx, код ``100`` и мусор в теле — это отказ календаря (``CalendarRejected``),
+  а не «недоступность»: бронь по такому ответу не создаётся;
+* недоступность календаря (таймаут, обрыв, 5xx) не роняет сервис: запасное
+  правило «рабочие дни — понедельник-пятница», а вызывающая сторона получает
+  признак ``stale`` и отдаёт его в поле ``calendar_data_stale``.
 """
 
 from __future__ import annotations
@@ -28,7 +30,7 @@ class CalendarUnavailable(Exception):
 
 
 class CalendarRejected(Exception):
-    """Ответ, который не изменится от повтора (4xx, мусор в теле)."""
+    """Календарь ответил, но ответ невалиден: повторять и подменять нельзя."""
 
 
 class CalendarClient:
@@ -48,27 +50,28 @@ class CalendarClient:
         self._retries = retries
         self._backoff_base = backoff_base
         self._cache_ttl = cache_ttl
-        self._cache: dict[str, tuple[bool, float]] = {}
+        self._cache: dict[date, tuple[bool, float]] = {}
 
     async def is_working_day(self, day: date) -> tuple[bool, bool]:
         """
         Возвращает пару ``(рабочий_день, данные_устарели)``.
 
-        ``stale=True`` означает, что календарь не ответил и день определён
-        запасным правилом.
+        ``stale=True`` — календарь был недоступен, день определён запасным
+        правилом. Если календарь ответил отказом (4xx, 100, мусор), бросается
+        ``CalendarRejected`` — бронь по такому ответу не создаётся.
         """
-        key = day.isoformat()
-        cached = self._cache.get(key)
-
-        if cached is not None and monotonic() - cached[1] < self._cache_ttl:
-            return cached[0], False
+        if self._cache_ttl > 0:
+            cached = self._cache.get(day)
+            if cached is not None and monotonic() - cached[1] < self._cache_ttl:
+                return cached[0], False
 
         answer = await self._ask(day)
 
         if answer is None:
             return day.weekday() < 5, True
 
-        self._cache[key] = (answer, monotonic())
+        if self._cache_ttl > 0:
+            self._cache[day] = (answer, monotonic())
         return answer, False
 
     async def _ask(self, day: date) -> bool | None:
@@ -81,8 +84,6 @@ class CalendarClient:
                 if attempt == self._retries:
                     return None
                 await asyncio.sleep(self._backoff(attempt))
-            except CalendarRejected:
-                return None
 
         return None
 
@@ -105,7 +106,8 @@ class CalendarClient:
         if value == "1":
             return False
 
-        # "100" — некорректная дата, остальное — мусор. Повтор не поможет.
+        # "100" — некорректная дата, остальное — мусор. Повтор не поможет,
+        # и подменять такой ответ будничным правилом нельзя.
         raise CalendarRejected(f"unexpected payload: {value!r}")
 
     def _backoff(self, attempt: int) -> float:

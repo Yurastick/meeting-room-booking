@@ -4,6 +4,7 @@ from sqlalchemy import (
     Column,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     String,
     Table,
@@ -28,6 +29,7 @@ resource_equipment = Table(
         ForeignKey("equipment.id", ondelete="CASCADE"),
         primary_key=True,
     ),
+    Index("ix_resource_equipment_equipment_id", "equipment_id"),
 )
 
 

@@ -106,7 +106,7 @@ async def test_filter_resources_by_equipment(admin, alice):
     )
     assert attach.status_code == 201
 
-    response = await alice.get("/resources", params={"equipment_id": equipment["id"]})
+    response = await alice.get(f"/equipment/{equipment['id']}/resources")
     assert response.status_code == 200
 
     ids = [item["id"] for item in response.json()["data"]]
@@ -150,3 +150,50 @@ async def test_delete_free_equipment(admin):
     listing = await admin.get("/equipment", params={"limit": 100})
     ids = [item["id"] for item in listing.json()["data"]]
     assert equipment["id"] not in ids
+
+
+async def test_attach_equipment_to_missing_resource_is_404(admin):
+    equipment = await _equipment(admin)
+
+    response = await admin.post(
+        "/resources/99999999/equipment",
+        json={"equipment_id": equipment["id"]},
+    )
+
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "NOT_FOUND"
+
+
+async def test_detach_equipment_and_detach_again_is_404(admin, resource):
+    equipment = await _equipment(admin)
+
+    attach = await admin.post(
+        f"/resources/{resource['id']}/equipment",
+        json={"equipment_id": equipment["id"]},
+    )
+    assert attach.status_code == 201
+
+    first = await admin.delete(
+        f"/resources/{resource['id']}/equipment/{equipment['id']}"
+    )
+    assert first.status_code == 204
+
+    second = await admin.delete(
+        f"/resources/{resource['id']}/equipment/{equipment['id']}"
+    )
+    assert second.status_code == 404
+    assert second.json()["error"]["code"] == "EQUIPMENT_NOT_ATTACHED"
+
+
+async def test_equipment_limit_is_capped_not_rejected(admin):
+    response = await admin.get("/equipment", params={"limit": 99999})
+
+    assert response.status_code == 200
+    assert response.json()["pagination"]["limit"] <= 100
+
+
+async def test_delete_missing_equipment_is_404(admin):
+    response = await admin.delete("/equipment/99999999")
+
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "NOT_FOUND"

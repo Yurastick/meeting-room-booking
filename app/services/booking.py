@@ -1,15 +1,18 @@
 import hashlib
 import json
+import logging
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import service_tz, settings
 from app.core.errors import (
     BookingForbiddenError,
     BookingLimitError,
     BookingNotFoundError,
     BookingValidationError,
+    CalendarRejectedError,
     IdempotencyMismatchError,
     InvalidBookingStateError,
     NonWorkingDayError,
@@ -19,17 +22,22 @@ from app.core.errors import (
 )
 from app.models.booking import Booking, BookingStatus
 from app.repositories.booking import BookingRepository
+from app.repositories.equipment import EquipmentRepository
 from app.repositories.resource import ResourceRepository
-from app.services.calendar import CalendarClient
+from app.services.calendar import CalendarClient, CalendarRejected
+
+logger = logging.getLogger(__name__)
 
 MIN_DURATION = timedelta(minutes=15)
 MAX_DURATION = timedelta(hours=8)
 
-# Лимит считается в разрезе пары «сотрудник — переговорка»: одна комната
-# не может быть занята одним человеком больше пяти раз одновременно.
+# Бриф: «У сотрудника не может быть больше 5 активных броней».
 MAX_ACTIVE_BOOKINGS = 5
 
 PENDING_TTL_MINUTES = 15
+
+BOOKINGS_OVERLAP_CONSTRAINT = "bookings_no_time_overlap"
+BOOKINGS_IDEMPOTENCY_CONSTRAINT = "uq_booking_user_idempotency"
 
 
 class BookingService:
@@ -44,6 +52,7 @@ class BookingService:
         self.calendar = calendar
         self.bookings = BookingRepository(session)
         self.resources = ResourceRepository(session)
+        self.equipment = EquipmentRepository(session)
 
     # -- создание ----------------------------------------------------------
 
@@ -51,6 +60,11 @@ class BookingService:
     def _request_hash(data: dict) -> str:
         serialized = json.dumps(data, sort_keys=True, ensure_ascii=False)
         return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+
+    @staticmethod
+    def booking_day(starts_at: datetime) -> datetime.date:
+        """День брони в часовом поясе сервиса — та же дата, что у availability."""
+        return starts_at.astimezone(service_tz()).date()
 
     @staticmethod
     def _validate_time(starts_at: datetime, ends_at: datetime) -> None:
@@ -99,6 +113,25 @@ class BookingService:
                 field="starts_at",
             )
 
+    @staticmethod
+    def _constraint_name(exc: IntegrityError) -> str | None:
+        orig = exc.orig
+        name = getattr(orig, "constraint_name", None)
+        if name:
+            return name
+        cause = getattr(orig, "__cause__", None)
+        name = getattr(cause, "constraint_name", None)
+        if name:
+            return name
+        text = str(orig)
+        for candidate in (
+            BOOKINGS_OVERLAP_CONSTRAINT,
+            BOOKINGS_IDEMPOTENCY_CONSTRAINT,
+        ):
+            if candidate in text:
+                return candidate
+        return None
+
     async def create_booking(
         self,
         user_id: int,
@@ -113,29 +146,36 @@ class BookingService:
 
         self._validate_time(starts_at, ends_at)
 
+        # Отпечаток считается от момента времени в UTC: один и тот же момент,
+        # записанный как +03:00 и как Z, — это одна операция, а не две.
         request_hash = self._request_hash(
             {
                 "resource_id": resource_id,
-                "starts_at": starts_at.isoformat(),
-                "ends_at": ends_at.isoformat(),
+                "starts_at": starts_at.astimezone(UTC).isoformat(),
+                "ends_at": ends_at.astimezone(UTC).isoformat(),
                 "comment": comment,
             }
         )
 
+        # 1. Повтор по Idempotency-Key проверяется только чтением. Транзакцию
+        #    после чтения закрываем, чтобы не держать соединение на время
+        #    сетевого вызова календаря.
         replay = await self._replay(user_id, idempotency_key, request_hash)
         if replay is not None:
             return replay
+        await self.session.rollback()
 
-        resource = await self.resources.get_by_id(resource_id)
-        if resource is None:
-            raise ResourceNotFoundError("Переговорка не найдена")
-
-        if not resource.is_active:
-            raise ResourceInactiveError("Переговорка неактивна")
-
-        working_day, calendar_stale = await self.calendar.is_working_day(
-            starts_at.date()
-        )
+        # 2. Внешний календарь — до открытия транзакции.
+        try:
+            working_day, calendar_stale = await self.calendar.is_working_day(
+                self.booking_day(starts_at)
+            )
+        except CalendarRejected as exc:
+            # Календарь ответил отказом (4xx, 100, мусор): бронь не создаём.
+            raise CalendarRejectedError(
+                "Календарь отклонил запрос о дате брони",
+                field="starts_at",
+            ) from exc
 
         if not working_day:
             raise NonWorkingDayError(
@@ -143,13 +183,29 @@ class BookingService:
                 field="starts_at",
             )
 
+        # 3. Работа с базой — одной транзакцией.
+        resource = await self.resources.get_by_id(resource_id)
+        if resource is None:
+            raise ResourceNotFoundError("Переговорка не найдена")
+
+        if not resource.is_active:
+            raise ResourceInactiveError("Переговорка неактивна")
+
+        # Оборудование комнаты блокируется на чтение: удаление оборудования
+        # берёт FOR UPDATE и не может проскочить между проверкой и вставкой.
+        await self.equipment.lock_for_resource(resource_id)
+
+        # Создание броней одного сотрудника сериализуется: лимит проверяется
+        # и вставляется атомарно, а не check-then-act.
+        await self.bookings.lock_user(user_id)
+
         now = datetime.now(UTC)
-        active = await self.bookings.count_active(user_id, resource_id, now)
+        resource_scope = resource_id if settings.booking_limit_scope == "room" else None
+        active = await self.bookings.count_active(user_id, now, resource_scope)
 
         if active >= MAX_ACTIVE_BOOKINGS:
             raise BookingLimitError(
-                f"Нельзя иметь больше {MAX_ACTIVE_BOOKINGS} активных "
-                "бронирований одной переговорки"
+                f"Нельзя иметь больше {MAX_ACTIVE_BOOKINGS} активных бронирований"
             )
 
         booking = Booking(
@@ -167,16 +223,20 @@ class BookingService:
         try:
             await self.bookings.create(booking)
             await self.session.commit()
-        except IntegrityError:
-            # Сюда приходят две разные ситуации: гонка по одному
-            # Idempotency-Key и гонка по слоту (ограничение БД bookings_no_time_overlap).
+        except IntegrityError as exc:
             await self.session.rollback()
 
             replay = await self._replay(user_id, idempotency_key, request_hash)
             if replay is not None:
                 return replay
 
-            raise SlotTakenError("Это время уже занято") from None
+            if self._constraint_name(exc) == BOOKINGS_OVERLAP_CONSTRAINT:
+                raise SlotTakenError("Это время уже занято") from None
+
+            # Прочие нарушения целостности — не «слот занят»: это наша ошибка,
+            # клиент получит 500, а стек уйдёт в лог.
+            logger.exception("Не удалось вставить бронь")
+            raise
 
         await self.session.refresh(booking)
         return booking
@@ -210,14 +270,14 @@ class BookingService:
     async def get_by_id(
         self,
         booking_id: int,
-        user_id: int | None = None,
+        user_id: int,
     ) -> Booking:
         booking = await self.bookings.get_by_id(booking_id)
 
         if booking is None:
             raise BookingNotFoundError("Бронирование не найдено")
 
-        if user_id is not None and booking.user_id != user_id:
+        if booking.user_id != user_id:
             raise BookingForbiddenError("Бронирование принадлежит другому пользователю")
 
         return booking

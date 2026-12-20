@@ -12,7 +12,7 @@ class Resource(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
 
     name: Mapped[str] = mapped_column(
-        String(150),
+        String(120),
         nullable=False,
     )
 

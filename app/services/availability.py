@@ -1,7 +1,8 @@
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import date, datetime, time, timedelta
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import service_tz
 from app.core.errors import ResourceNotFoundError
 from app.repositories.availability import AvailabilityRepository
 
@@ -10,8 +11,9 @@ class AvailabilityService:
     """
     Свободные интервалы переговорки на дату.
 
-    Сутки трактуются в UTC — в том же поясе, в котором сервис хранит
-    и отдаёт время броней.
+    Сутки трактуются в часовом поясе сервиса (``settings.timezone``) — в том же,
+    в котором проверяется день календаря при создании брони. Так «2026-12-21
+    01:00+03:00» относится к 21 декабря и для календаря, и для availability.
     """
 
     def __init__(self, session: AsyncSession) -> None:
@@ -27,7 +29,8 @@ class AvailabilityService:
         if resource is None:
             raise ResourceNotFoundError("Переговорка не найдена")
 
-        day_start = datetime.combine(selected_date, time.min, tzinfo=UTC)
+        tz = service_tz()
+        day_start = datetime.combine(selected_date, time.min, tzinfo=tz)
         day_end = day_start + timedelta(days=1)
 
         bookings = await self.repository.get_active_bookings(
